@@ -4,11 +4,3 @@
 
 # Ignore any top-level node_modules
 /node_modules/
-
-# Inside vscode-web/node_modules, ignore everything except directories and .wasm/.ttf/.css
-vscode-web/node_modules/**
-!vscode-web/node_modules/**/
-!vscode-web/node_modules/**/*.wasm
-!vscode-web/node_modules/**/*.ttf
-!vscode-web/node_modules/**/*.css
-!vscode-web/node_modules/@xterm/**
