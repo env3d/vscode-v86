@@ -11,4 +11,4 @@ vscode-web/node_modules/**
 !vscode-web/node_modules/**/*.wasm
 !vscode-web/node_modules/**/*.ttf
 !vscode-web/node_modules/**/*.css
-!vscode-web/node_modules/@xterm/**/*.js
+!vscode-web/node_modules/@xterm/**
