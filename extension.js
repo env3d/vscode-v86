@@ -1,0 +1,278 @@
+const vscode = require("vscode");
+
+// --- 1. BroadcastChannel RPC & Stream Client ---
+const bridge = new BroadcastChannel("v86-bridge");
+const pendingRpc = new Map();
+const serial0Listeners = new Set();
+
+bridge.onmessage = (event) => {
+  const msg = event.data;
+  if (msg?.source !== "v86-vm") return;
+
+  // Handle streaming ttyS0 output for any open VS Code terminals
+  if (msg.type === "serial0-output") {
+    for (const listener of serial0Listeners) {
+      listener(msg.data);
+    }
+    return;
+  }
+
+  // Handle RPC responses from ttyS1
+  if (msg.id) {
+    const entry = pendingRpc.get(msg.id);
+    if (entry) {
+      pendingRpc.delete(msg.id);
+      if (msg.ok) entry.resolve(msg);
+      else entry.reject(new Error(msg.error || "VM RPC error"));
+    }
+  }
+};
+
+function vmRpc(action, payload = {}, timeoutMs = 15000) {
+  const id = Math.random().toString(36).slice(2, 10);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingRpc.delete(id);
+      reject(new Error(`VM RPC timeout: ${action}`));
+    }, timeoutMs);
+
+    pendingRpc.set(id, {
+      resolve: (res) => { clearTimeout(timer); resolve(res); },
+      reject: (err) => { clearTimeout(timer); reject(err); }
+    });
+
+    bridge.postMessage({ target: "v86-vm", id, action, ...payload });
+  });
+}
+
+function shQuote(str) {
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
+// --- 2. Alpine Linux Pseudoterminal (ttyS0) ---
+function createAlpinePty() {
+  const writeEmitter = new vscode.EventEmitter();
+  const closeEmitter = new vscode.EventEmitter();
+
+  const onSerial0 = (data) => writeEmitter.fire(data);
+
+  return {
+    onDidWrite: writeEmitter.event,
+    onDidClose: closeEmitter.event,
+    open(initialDimensions) {
+      serial0Listeners.add(onSerial0);
+      if (initialDimensions) {
+        vmRpc("resize", {
+          cols: initialDimensions.columns,
+          rows: initialDimensions.rows
+        }).catch(() => {});
+      }
+      // Send a carriage return so the shell prompt renders immediately
+      vmRpc("sendSerial0", { data: "\r" }).catch(() => {});
+    },
+    close() {
+      serial0Listeners.delete(onSerial0);
+    },
+    handleInput(data) {
+      vmRpc("sendSerial0", { data }).catch(() => {});
+    },
+    setDimensions(dimensions) {
+      vmRpc("resize", {
+        cols: dimensions.columns,
+        rows: dimensions.rows
+      }).catch(() => {});
+    }
+  };
+}
+
+// --- 3. Alpine Linux FileSystemProvider (ttyS1) ---
+class AlpineFileSystemProvider {
+  constructor() {
+    this._emitter = new vscode.EventEmitter();
+    this.onDidChangeFile = this._emitter.event;
+  }
+
+  watch() {
+    return new vscode.Disposable(() => {});
+  }
+
+  async stat(uri) {
+    const p = uri.path || "/";
+    const cmd = `if [ -d ${shQuote(p)} ]; then printf 'DIR 0 0\\n'; elif [ -f ${shQuote(p)} ]; then printf 'FILE %s %s\\n' "$(wc -c < ${shQuote(p)})" "$(date -r ${shQuote(p)} +%s 2>/dev/null || echo 0)"; else printf 'MISSING\\n'; fi`;
+    const { output } = await vmRpc("exec", { cmd });
+    const line = (output || "").trim();
+
+    if (line === "MISSING" || !line) {
+      throw vscode.FileSystemError.FileNotFound(uri);
+    }
+
+    const [kind, sizeStr, mtimeStr] = line.split(/\s+/);
+    const mtime = (Number(mtimeStr) || 0) * 1000;
+
+    return {
+      type: kind === "DIR" ? vscode.FileType.Directory : vscode.FileType.File,
+      ctime: mtime,
+      mtime,
+      size: Number(sizeStr) || 0
+    };
+  }
+
+  async readDirectory(uri) {
+    const p = uri.path || "/";
+    const cmd = `if [ ! -d ${shQuote(p)} ]; then printf '__NOTDIR__\\n'; else for f in ${shQuote(p)}/* ${shQuote(p)}/.*; do name=$(basename "$f"); [ "$name" = "." ] || [ "$name" = ".." ] || [ ! -e "$f" ] && continue; [ -d "$f" ] && printf 'D\\t%s\\n' "$name" || printf 'F\\t%s\\n' "$name"; done; fi`;
+    const { output } = await vmRpc("exec", { cmd });
+
+    if ((output || "").includes("__NOTDIR__")) {
+      throw vscode.FileSystemError.FileNotADirectory(uri);
+    }
+
+    const entries = [];
+    for (const line of (output || "").split("\n")) {
+      if (!line.trim()) continue;
+      const [tag, ...rest] = line.split("\t");
+      const name = rest.join("\t");
+      if (!name) continue;
+      entries.push([
+        name,
+        tag === "D" ? vscode.FileType.Directory : vscode.FileType.File
+      ]);
+    }
+    return entries;
+  }
+
+  async createDirectory(uri) {
+    await vmRpc("exec", { cmd: `mkdir -p ${shQuote(uri.path)}` });
+    this._fireSoon({ type: vscode.FileChangeType.Created, uri });
+  }
+
+  async readFile(uri) {
+    const cmd = `[ -f ${shQuote(uri.path)} ] && base64 ${shQuote(uri.path)} || printf '__MISSING__'`;
+    const { output } = await vmRpc("exec", { cmd });
+    const trimmed = (output || "").trim();
+
+    if (trimmed === "__MISSING__") {
+      throw vscode.FileSystemError.FileNotFound(uri);
+    }
+
+    const bin = atob(trimmed.replace(/\s+/g, ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  async writeFile(uri, content, options) {
+    const p = uri.path;
+    const { output } = await vmRpc("exec", {
+      cmd: `[ -e ${shQuote(p)} ] && printf 'EXISTS' || printf 'NEW'`
+    });
+    const exists = (output || "").trim() === "EXISTS";
+
+    if (!exists && !options.create) {
+      throw vscode.FileSystemError.FileNotFound(uri);
+    }
+    if (exists && options.create && !options.overwrite) {
+      throw vscode.FileSystemError.FileExists(uri);
+    }
+
+    let bin = "";
+    for (let i = 0; i < content.length; i++) bin += String.fromCharCode(content[i]);
+    const b64 = btoa(bin);
+
+    await vmRpc("exec", {
+      cmd: `mkdir -p "$(dirname ${shQuote(p)})" && printf '%s' '${b64}' | base64 -d > ${shQuote(p)}`
+    });
+
+    this._fireSoon({
+      type: exists ? vscode.FileChangeType.Changed : vscode.FileChangeType.Created,
+      uri
+    });
+  }
+
+  async delete(uri, options) {
+    const flag = options.recursive ? "-rf" : "-f";
+    await vmRpc("exec", { cmd: `rm ${flag} ${shQuote(uri.path)}` });
+    this._fireSoon({ type: vscode.FileChangeType.Deleted, uri });
+  }
+
+  async rename(oldUri, newUri, options) {
+    if (!options.overwrite) {
+      const { output } = await vmRpc("exec", {
+        cmd: `[ -e ${shQuote(newUri.path)} ] && printf 'EXISTS' || printf 'OK'`
+      });
+      if ((output || "").trim() === "EXISTS") {
+        throw vscode.FileSystemError.FileExists(newUri);
+      }
+    }
+    await vmRpc("exec", {
+      cmd: `mkdir -p "$(dirname ${shQuote(newUri.path)})" && mv -f ${shQuote(oldUri.path)} ${shQuote(newUri.path)}`
+    });
+    this._fireSoon(
+      { type: vscode.FileChangeType.Deleted, uri: oldUri },
+      { type: vscode.FileChangeType.Created, uri: newUri }
+    );
+  }
+
+  _fireSoon(...events) {
+    this._emitter.fire(events);
+  }
+}
+
+// --- 4. Extension Activation ---
+function activate(context) {
+  const fsProvider = new AlpineFileSystemProvider();
+
+  context.subscriptions.push(
+    vscode.workspace.registerFileSystemProvider("alpine", fsProvider, {
+      isCaseSensitive: true
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.window.registerTerminalProfileProvider("v86.alpineProfile", {
+      provideTerminalProfile() {
+        return new vscode.TerminalProfile({
+          name: "Alpine Linux",
+          pty: createAlpinePty()
+        });
+      }
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("v86.mountWorkspace", () => {
+      vscode.workspace.updateWorkspaceFolders(0, 0, {
+        uri: vscode.Uri.parse("alpine:/root"),
+        name: "Alpine (/root)"
+      });
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("v86.openTerminal", () => {
+      const term = vscode.window.createTerminal({
+        name: "Alpine Linux",
+        pty: createAlpinePty()
+      });
+      term.show();
+    })
+  );
+
+  const waitForVm = async () => {
+    for (let i = 0; i < 60; i++) {
+      try {
+        const status = await vmRpc("getStatus", {}, 2000);
+        if (status.ready) {
+          vscode.commands.executeCommand("v86.mountWorkspace");
+          vscode.commands.executeCommand("v86.openTerminal");
+          return;
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  };
+  waitForVm();
+}
+
+function deactivate() {}
+
+module.exports = { activate, deactivate };

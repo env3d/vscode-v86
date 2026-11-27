@@ -1,0 +1,35 @@
+{
+  "name": "v86-terminal",
+  "displayName": "Alpine v86 Workspace",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./extension.js",
+  "browser": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onFileSystem:alpine"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "v86.mountWorkspace",
+        "title": "Alpine v86: Open /root in Explorer"
+      },
+      {
+        "command": "v86.openTerminal",
+        "title": "Alpine v86: Open Terminal"
+      }
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "v86.alpineProfile",
+          "title": "Alpine Linux (v86)"
+        }
+      ]
+    }
+  }
+}

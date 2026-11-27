@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
+  <title>VS Code Web</title>
+  <link rel="stylesheet" href="./vscode-web/out/vs/workbench/workbench.web.main.internal.css" />
+</head>
+<body aria-label="">
+  <script>
+    const baseDir = new URL(".", window.location.href).pathname.replace(/\/$/, "");
+    const webBase = `${baseDir}/vscode-web`;
+    globalThis._VSCODE_FILE_ROOT = `${window.location.origin}${webBase}/out/`;
+  </script>
+
+  <script type="module" src="./vscode-web/out/nls.messages.js"></script>
+
+  <script type="module">
+    import { create } from "./vscode-web/out/vs/workbench/workbench.web.main.internal.js";
+
+    const baseDir = new URL(".", window.location.href).pathname.replace(/\/$/, "");
+    const webBase = `${baseDir}/vscode-web`;
+
+    const builtinExtNames = [
+      "theme-defaults",
+      "theme-seti",
+      "python",
+      "sql",
+      "javascript",
+      "json",
+      "markdown-basics"
+    ];
+
+    const additionalBuiltinExtensions = [
+      // Your custom v86 extension at the root
+      {
+        scheme: window.location.protocol.replace(":", ""),
+        authority: window.location.host,
+        path: `${baseDir}/`
+      },
+      // // Built-in extensions inside ./vscode-web/extensions/
+      // ...builtinExtNames.map((name) => ({
+      //   scheme: window.location.protocol.replace(":", ""),
+      //   authority: window.location.host,
+      //   path: `${webBase}/extensions/${name}`
+      // }))
+    ];
+
+    create(document.body, {
+      productConfiguration: {
+        nameShort: "Alpine VSCode",
+        nameLong: "VSCode Web + v86 Alpine",
+        applicationName: "alpine-vscode",
+        version: "1.149.0-insider",
+        quality: "insider",        
+        enableTelemetry: false,
+        webEndpointUrlTemplate: `${window.location.origin}${webBase}`,
+      },
+      configurationDefaults: {
+        "extensions.ignoreRecommendations": true,
+        "extensions.showRecommendationsOnlyOnDemand": true,
+        "workbench.enableExperiments": false,
+        "workbench.startupEditor": "none"
+      },
+      additionalBuiltinExtensions: additionalBuiltinExtensions
+    });
+  </script>
+
+  <iframe
+    id="v86-frame"
+    src="/browser-linux/v86-embed.html"
+    style="position:fixed;top:0;left:0;width:100%;height:100%;border:none;z-index:-1;"
+  ></iframe>
+
+  <script>
+      // 1. Bridge postMessage (v86 iframe) <-> BroadcastChannel (Extension Host Worker)
+    const v86Frame = document.getElementById("v86-frame");
+    const bridge = new BroadcastChannel("v86-bridge");
+
+    bridge.addEventListener("message", (event) => {
+      v86Frame.contentWindow?.postMessage(event.data, "*");
+    });
+
+    window.addEventListener("message", (event) => {
+      if (event.data?.source === "v86-vm") {
+        console.log("v86-vm message:", event.data);
+        bridge.postMessage(event.data);
+      }
+    });
+  </script>
+</body>
+</html>
+
