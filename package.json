@@ -21,6 +21,14 @@
       {
         "command": "v86.openTerminal",
         "title": "Alpine v86: Open Terminal"
+      },
+      {
+        "command": "v86.saveSnapshot",
+        "title": "Alpine v86: Save Progress (Snapshot)"
+      },
+      {
+        "command": "v86.resetSnapshot",
+        "title": "Alpine v86: Reset Lab Environment"
       }
     ],
     "terminal": {
