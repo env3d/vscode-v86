@@ -29,6 +29,10 @@
       {
         "command": "v86.resetSnapshot",
         "title": "Alpine v86: Reset Lab Environment"
+      },
+      { 
+        "command": "v86.toggleDisplay", 
+        "title": "Alpine v86: Toggle raw display" 
       }
     ],
     "terminal": {

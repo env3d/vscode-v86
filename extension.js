@@ -262,7 +262,7 @@ function activate(context) {
     vscode.StatusBarAlignment.Right,
     100
   );
-  saveStatusBtn.text = "$(save) Save VM";
+  saveStatusBtn.text = "$(save) Save v86";
   saveStatusBtn.tooltip = "Save current Alpine Linux VM state to browser storage (OPFS)";
   saveStatusBtn.command = "v86.saveSnapshot";
   saveStatusBtn.show();
@@ -271,12 +271,30 @@ function activate(context) {
     vscode.StatusBarAlignment.Right,
     99
   );
-  resetStatusBtn.text = "$(refresh) Reset VM";
+  resetStatusBtn.text = "$(refresh) Reset v86";
   resetStatusBtn.tooltip = "Discard saved progress and reset VM to default lab snapshot";
   resetStatusBtn.command = "v86.resetSnapshot";
   resetStatusBtn.show();
 
   context.subscriptions.push(saveStatusBtn, resetStatusBtn);
+
+  const terminalStatusBtn = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    98
+  );
+  terminalStatusBtn.text = "$(device-desktop) v86 Display";
+  terminalStatusBtn.tooltip = "Toggle Alpine Linux Raw Display";
+  terminalStatusBtn.command = "v86.toggleDisplay";
+  terminalStatusBtn.show();
+
+  context.subscriptions.push(
+    terminalStatusBtn,
+    vscode.commands.registerCommand("v86.toggleDisplay", () => {
+      bridge.postMessage({ target: "v86-host", action: "toggleDisplay" });
+    })
+  );  
+
+  
 
   context.subscriptions.push(
     vscode.commands.registerCommand("v86.saveSnapshot", async () => {

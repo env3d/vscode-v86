@@ -66,28 +66,28 @@
     });
   </script>
 
-  <iframe
-    id="v86-frame"
-    src="/browser-linux/v86-embed.html"
-    style="position:fixed;top:0;left:0;width:100%;height:100%;border:none;z-index:-1;"
-  ></iframe>
+  <div id="v86-window">
+    <iframe id="v86-iframe" src="../browser-linux/v86-embed.html?xterm=false"></iframe>
+  </div>
 
-  <script>
-      // 1. Bridge postMessage (v86 iframe) <-> BroadcastChannel (Extension Host Worker)
-    const v86Frame = document.getElementById("v86-frame");
+  <script type="module">
+    import { create_window } from "./v86-window.js";
+
+    const v86Window = create_window("v86-window", { title: "Alpine VGA Display" });
+    const v86Frame = document.getElementById("v86-iframe");
     const bridge = new BroadcastChannel("v86-bridge");
 
     bridge.addEventListener("message", (event) => {
+      if (event.data?.target === "v86-host" && event.data.action === "toggleDisplay") {
+        v86Window.toggle();
+        return;
+      }
       v86Frame.contentWindow?.postMessage(event.data, "*");
     });
 
     window.addEventListener("message", (event) => {
       if (event.data?.source === "v86-vm") {
-        console.log("v86-vm message:", event.data);
         bridge.postMessage(event.data);
       }
     });
   </script>
-</body>
-</html>
-
