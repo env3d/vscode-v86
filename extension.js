@@ -1,19 +1,184 @@
 const vscode = require("vscode");
 
+
+// ==== host commands ====
+// Extension can process termainl output from the v86 Alpine VM via OSC 777 escape sequences, e.g.:
+// Test this my issuing the following command in the Alpine VM terminal:
+// printf '\033]777;NOTIFY:Hello from Alpine!\007'
+
+const OSC_START = "\x1b]777;";
+const OSC_END = "\x07";
+const MAX_BUFFER_LEN = 65536; // safety cap against unterminated sequences
+
+class HostCommandBus {
+  constructor() {
+    this._handlers = new Map();
+    this._buffer = "";
+  }
+
+  /**
+   * Register a handler for a specific OSC 777 command name.
+   * Returns a vscode.Disposable so it can be pushed to context.subscriptions.
+   */
+  register(command, handler) {
+    if (!this._handlers.has(command)) {
+      this._handlers.set(command, new Set());
+    }
+    this._handlers.get(command).add(handler);
+
+    return new vscode.Disposable(() => {
+      const set = this._handlers.get(command);
+      if (set) {
+        set.delete(handler);
+        if (set.size === 0) this._handlers.delete(command);
+      }
+    });
+  }
+
+  /**
+   * Consumes a raw serial0 chunk, strips any complete \x1b]777;...\x07 frames,
+   * dispatches their commands, and forwards clean terminal text to onCleanText.
+   */
+  processChunk(chunk, onCleanText) {
+    this._buffer += chunk;
+
+    while (true) {
+      const start = this._buffer.indexOf(OSC_START);
+
+      if (start === -1) {
+        // Retain only the tail that could be a partial prefix of "\x1b]777;"
+        const keep = this._partialPrefixLength(this._buffer, OSC_START);
+        const flushLen = this._buffer.length - keep;
+        if (flushLen > 0) {
+          onCleanText(this._buffer.slice(0, flushLen));
+          this._buffer = this._buffer.slice(flushLen);
+        }
+        return;
+      }
+
+      // Forward any normal terminal output appearing before the OSC frame
+      if (start > 0) {
+        onCleanText(this._buffer.slice(0, start));
+        this._buffer = this._buffer.slice(start);
+      }
+
+      const end = this._buffer.indexOf(OSC_END, OSC_START.length);
+      if (end === -1) {
+        // Guard against an unterminated escape sequence stalling output forever
+        if (this._buffer.length > MAX_BUFFER_LEN) {
+          onCleanText(this._buffer);
+          this._buffer = "";
+        }
+        return;
+      }
+
+      const rawBody = this._buffer.slice(OSC_START.length, end);
+      this._buffer = this._buffer.slice(end + 1);
+      this._dispatch(rawBody);
+    }
+  }
+
+  _partialPrefixLength(str, prefix) {
+    const maxCheck = Math.min(str.length, prefix.length - 1);
+    for (let len = maxCheck; len > 0; len--) {
+      if (str.endsWith(prefix.slice(0, len))) {
+        return len;
+      }
+    }
+    return 0;
+  }
+
+  _dispatch(rawBody) {
+    const sepIdx = rawBody.indexOf(":");
+    const command = (sepIdx === -1 ? rawBody : rawBody.slice(0, sepIdx)).trim();
+    const rawPayload = sepIdx === -1 ? "" : rawBody.slice(sepIdx + 1);
+
+    let payload = rawPayload;
+    if (rawPayload) {
+      try {
+        payload = JSON.parse(rawPayload);
+      } catch {
+        // Leave as plain string if not JSON
+      }
+    }
+
+    const handlers = this._handlers.get(command);
+    if (!handlers || handlers.size === 0) {
+      console.warn(`[hostCommand] Unhandled OSC 777 command: ${command}`, payload);
+      return;
+    }
+
+    for (const handler of handlers) {
+      Promise.resolve(handler(payload, rawPayload)).catch((err) => {
+        console.error(`[hostCommand] Error in handler for ${command}:`, err);
+      });
+    }
+  }
+}
+
+/**
+ * Registers built-in v86 host commands on the bus.
+ */
+function registerDefaultHostCommands(bus, { bridge }) {
+  return [
+    // 1. Submit LTI grade from pytest (conftest.py)
+    bus.register("REPORT_GRADE", async (payload, rawPayload) => {
+      const body = typeof payload === "string" ? payload : rawPayload;
+      try {
+        const res = await fetch("https://test.jmadar.workers.dev/update-grade", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+        });
+        const text = await res.text();
+        console.log(`[LTI Bridge] ${res.status}:`, text);
+        if (res.ok) {
+          vscode.window.showInformationMessage("Grade submitted to LMS.");
+        } else {
+          vscode.window.showWarningMessage(`Grade submission failed (${res.status}): ${text}`);
+        }
+      } catch (err) {
+        console.error("[LTI Bridge] POST failed:", err);
+        vscode.window.showErrorMessage(`Grade submission error: ${err.message}`);
+      }
+    }),
+
+    // 2. Toggle/open the v86 VGA display drawer (e.g., when turtle.py or fb0 starts)
+    bus.register("SHOW_DISPLAY", () => {
+      bridge.postMessage({ target: "v86-host", action: "toggleDisplay" });
+    }),
+
+    // 3. Trigger an OPFS snapshot save from inside the VM
+    bus.register("SAVE_SNAPSHOT", () => {
+      vscode.commands.executeCommand("v86.saveSnapshot");
+    }),
+
+    // 4. Display a native VS Code notification toast from a guest script
+    bus.register("NOTIFY", (payload) => {
+      const text = typeof payload === "object" ? payload.message : String(payload);
+      if (text) vscode.window.showInformationMessage(text);
+    }),
+  ];
+}
+// ====== End of host commands ======
+
 // --- 1. BroadcastChannel RPC & Stream Client ---
 const bridge = new BroadcastChannel("v86-bridge");
 const pendingRpc = new Map();
 const serial0Listeners = new Set();
+const hostCommands = new HostCommandBus();
 
 bridge.onmessage = (event) => {
   const msg = event.data;
   if (msg?.source !== "v86-vm") return;
 
-  // Handle streaming ttyS0 output for any open VS Code terminals
+  // Filter OSC 777 host commands out of ttyS0 before forwarding to VS Code terminals
   if (msg.type === "serial0-output") {
-    for (const listener of serial0Listeners) {
-      listener(msg.data);
-    }
+    hostCommands.processChunk(msg.data, (cleanText) => {
+      for (const listener of serial0Listeners) {
+        listener(cleanText);
+      }
+    });
     return;
   }
 
@@ -221,6 +386,10 @@ class AlpineFileSystemProvider {
 
 // --- 4. Extension Activation ---
 function activate(context) {
+  context.subscriptions.push(
+    ...registerDefaultHostCommands(hostCommands, { bridge })
+  );
+
   const fsProvider = new AlpineFileSystemProvider();
 
   context.subscriptions.push(
@@ -240,11 +409,10 @@ function activate(context) {
     })
   );
 
-context.subscriptions.push(
-    vscode.commands.registerCommand("v86.mountWorkspace", async () => {      
-
-      let search = '?repo=env3d-lessons/sql-json';
-      let href = 'https://example.com/#repo=env3d-lessons/sql-json';
+  context.subscriptions.push(
+    vscode.commands.registerCommand("v86.mountWorkspace", async () => {
+      let search = "";
+      let href = "";
 
       try {
         const res = await vmRpc("getLocation");
@@ -255,7 +423,7 @@ context.subscriptions.push(
       }
 
       console.log("[v86] Mounting workspace in Alpine VM... Search:", search, "Href:", href);
-      const urlParams = new URLSearchParams(search);      
+      const urlParams = new URLSearchParams(search);
       const hashParams = new URLSearchParams(new URL(href).hash.replace(/^#/, ""));
 
       const rawRepo = (urlParams.get("repo") || hashParams.get("repo") || "").trim();
@@ -372,9 +540,7 @@ context.subscriptions.push(
     vscode.commands.registerCommand("v86.toggleDisplay", () => {
       bridge.postMessage({ target: "v86-host", action: "toggleDisplay" });
     })
-  );  
-
-  
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("v86.saveSnapshot", async () => {
