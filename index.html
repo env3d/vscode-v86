@@ -78,11 +78,30 @@
     const bridge = new BroadcastChannel("v86-bridge");
 
     bridge.addEventListener("message", (event) => {
-      if (event.data?.target === "v86-host" && event.data.action === "toggleDisplay") {
+      const data = event.data;
+      if (!data) return;
+
+      // 1. Handle host-level UI actions
+      if (data.target === "v86-host" && data.action === "toggleDisplay") {
         v86Window.toggle();
         return;
       }
-      v86Frame.contentWindow?.postMessage(event.data, "*");
+
+      // 2. Intercept getLocation BEFORE forwarding to v86-iframe
+      if (data.target === "v86-vm" && data.action === "getLocation") {
+        console.log("[v86] Handling getLocation:", data.id);
+        bridge.postMessage({
+          source: "v86-vm",
+          id: data.id,
+          ok: true,
+          search: window.location.search,
+          href: window.location.href
+        });
+        return; // Prevent forwarding to v86Frame!
+      }
+
+      // 3. Forward everything else to the v86 iframe
+      v86Frame.contentWindow?.postMessage(data, "*");
     });
 
     window.addEventListener("message", (event) => {

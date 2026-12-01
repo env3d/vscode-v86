@@ -88,6 +88,7 @@ function createAlpinePty() {
 // --- 3. Alpine Linux FileSystemProvider (ttyS1) ---
 class AlpineFileSystemProvider {
   constructor() {
+    console.log("[v86-fs] AlpineFileSystemProvider initialized");
     this._emitter = new vscode.EventEmitter();
     this.onDidChangeFile = this._emitter.event;
   }
@@ -97,6 +98,7 @@ class AlpineFileSystemProvider {
   }
 
   async stat(uri) {
+    console.log("[v86-fs] stat called for:", uri.toString());
     const p = uri.path || "/";
     const cmd = `if [ -d ${shQuote(p)} ]; then printf 'DIR 0 0\\n'; elif [ -f ${shQuote(p)} ]; then printf 'FILE %s %s\\n' "$(wc -c < ${shQuote(p)})" "$(date -r ${shQuote(p)} +%s 2>/dev/null || echo 0)"; else printf 'MISSING\\n'; fi`;
     const { output } = await vmRpc("exec", { cmd });
@@ -238,11 +240,89 @@ function activate(context) {
     })
   );
 
-  context.subscriptions.push(
-    vscode.commands.registerCommand("v86.mountWorkspace", () => {
+context.subscriptions.push(
+    vscode.commands.registerCommand("v86.mountWorkspace", async () => {      
+
+      let search = '?repo=env3d-lessons/sql-json';
+      let href = 'https://example.com/#repo=env3d-lessons/sql-json';
+
+      try {
+        const res = await vmRpc("getLocation");
+        search = res.search ?? "";
+        href = res.href || href;
+      } catch (error) {
+        console.log("[v86] Error occurred while fetching location:", error);
+      }
+
+      console.log("[v86] Mounting workspace in Alpine VM... Search:", search, "Href:", href);
+      const urlParams = new URLSearchParams(search);      
+      const hashParams = new URLSearchParams(new URL(href).hash.replace(/^#/, ""));
+
+      const rawRepo = (urlParams.get("repo") || hashParams.get("repo") || "").trim();
+
+      let mountPath = "/root";
+      let displayName = "Alpine (/root)";
+
+      if (rawRepo && rawRepo !== "/root") {
+        // Accept either full URL ("https://github.com/owner/repo.git") or slug ("owner/repo")
+        const cleaned = rawRepo.replace(/\.git\/?$/, "").replace(/^https?:\/\/github\.com\//, "");
+        const parts = cleaned.split("/").filter(Boolean);
+
+        if (parts.length >= 2) {
+          const owner = parts[0];
+          const repoName = parts[1];
+          const repoUrl = `https://github.com/${owner}/${repoName}.git`;
+          mountPath = `/root/${repoName}`;
+          displayName = repoName;
+
+          const safeRepo = repoName.replace(/[^a-zA-Z0-9._-]/g, "_");
+          const sentinel = `/tmp/.clone_done_${safeRepo}`;
+
+          // 1. Log in as root on ttyS0 if still at the getty login prompt
+          const { output: ttyState } = await vmRpc("exec", {
+            cmd: "ps | grep -q '[t]tyS0' && printf LOGIN || printf READY"
+          }).catch(() => ({ output: "" }));
+
+          if ((ttyState || "").trim() === "LOGIN") {
+            await vmRpc("sendSerial0", { data: "root\r" }).catch(() => {});
+            await new Promise((r) => setTimeout(r, 400));
+          }
+
+          // 2. Check if this repo's sentinel already exists
+          const { output: sentinelState } = await vmRpc("exec", {
+            cmd: `[ -f ${shQuote(sentinel)} ] && printf DONE || printf PENDING`
+          }).catch(() => ({ output: "" }));
+
+          if ((sentinelState || "").trim() === "PENDING") {
+            vscode.window.showInformationMessage(`Cloning ${owner}/${repoName} in Alpine VM...`);
+
+            // 3. Clone and cd on ttyS0, touching the repo-specific sentinel when done
+            const cloneCmd =
+              `cd /root && ` +
+              `([ -d ${shQuote(repoName)} ] || git clone ${shQuote(repoUrl)} ${shQuote(repoName)}) && ` +
+              `cd ${shQuote(mountPath)} ; touch ${shQuote(sentinel)}\r`;
+
+            await vmRpc("sendSerial0", { data: cloneCmd }).catch(() => {});
+
+            // 4. Wait via ttyS1 until git clone finishes before mounting the folder
+            for (let i = 0; i < 60; i++) {
+              await new Promise((r) => setTimeout(r, 500));
+              const { output } = await vmRpc("exec", {
+                cmd: `[ -f ${shQuote(sentinel)} ] && printf DONE`
+              }).catch(() => ({ output: "" }));
+              if ((output || "").trim() === "DONE") break;
+            }
+          }
+        } else {
+          vscode.window.showErrorMessage("Invalid repo URL or owner/repo slug; mounting /root.");
+        }
+      } else {
+        vscode.window.showInformationMessage("Mounting default /root workspace in Alpine VM...");
+      }
+
       vscode.workspace.updateWorkspaceFolders(0, 0, {
-        uri: vscode.Uri.parse("alpine:/root"),
-        name: "Alpine (/root)"
+        uri: vscode.Uri.parse(`alpine:${mountPath}`),
+        name: displayName
       });
     })
   );
