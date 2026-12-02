@@ -390,6 +390,59 @@ function activate(context) {
     ...registerDefaultHostCommands(hostCommands, { bridge })
   );
 
+  // Extension loading progress notification
+
+  let bootProgress = null;
+  let resolveBoot = null;
+  let bootFinished = false;
+
+  function startBootNotification() {
+    if (bootProgress || bootFinished) return;
+    vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: "Alpine Linux VM",
+        cancellable: false,
+      },
+      (progress) => {
+        bootProgress = progress;
+        progress.report({ message: "Starting..." });
+        return new Promise((resolve) => {
+          resolveBoot = resolve;
+        });
+      }
+    );
+  }
+
+  // Start immediately on extension activation
+  startBootNotification();
+
+  bridge.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (msg?.source !== "v86-vm") return;
+
+    if (msg.type === "status" && msg.message) {
+      if (!bootProgress && !bootFinished) startBootNotification();
+      bootProgress?.report({ message: msg.message });
+    } else if (msg.type === "ready") {
+      bootFinished = true;
+      bootProgress?.report({ message: "Ready" });
+      resolveBoot?.();
+      bootProgress = null;
+    } else if (msg.type === "error") {
+      bootFinished = true;
+      resolveBoot?.();
+      bootProgress = null;
+      vscode.window
+        .showErrorMessage(`Alpine VM Error: ${msg.error || "Unknown boot error"}`, "Reload")
+        .then((choice) => {
+          if (choice === "Reload") {
+            vscode.commands.executeCommand("workbench.action.reloadWindow");
+          }
+        });
+    }
+  });
+
   const fsProvider = new AlpineFileSystemProvider();
 
   context.subscriptions.push(
