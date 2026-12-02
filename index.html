@@ -11,7 +11,24 @@
     const baseDir = new URL(".", window.location.href).pathname.replace(/\/$/, "");
     const webBase = `${baseDir}/vscode-web`;
     globalThis._VSCODE_FILE_ROOT = `${window.location.origin}${webBase}/out/`;
-  </script>
+
+    // Parse ?repo= / #repo= and optional ?subdir= / #subdir= once for both VS Code and v86
+    const search = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const rawRepo = (search.get("repo") || hash.get("repo") || "").trim();
+    const subDir = (search.get("subdir") || hash.get("subdir") || "").trim().replace(/^\/+|\/+$/g, "");
+
+    const cleanedRepo = rawRepo.replace(/\.git\/?$/, "").replace(/^https?:\/\/github\.com\//i, "");
+    const repoParts = cleanedRepo.split("/").filter(Boolean);
+    const repoOwner = repoParts.length >= 2 ? repoParts[0] : "";
+    const repoName = repoParts.length >= 2 ? repoParts[1] : repoParts[0] || "";
+    const repoUrl = repoOwner && repoName ? `https://github.com/${repoOwner}/${repoName}.git` : "";
+    const opfsStateKey = repoOwner && repoName ? `${repoOwner}/${repoName}` : repoName;
+    const mountPath = repoName
+      ? (subDir ? `/root/${repoName}/${subDir}` : `/root/${repoName}`)
+      : "/root";
+
+    globalThis._V86_LAUNCH_CONTEXT = { repoName, repoUrl, mountPath, opfsStateKey };  </script>
 
   <script type="module" src="./vscode-web/out/nls.messages.js"></script>
 
@@ -20,6 +37,15 @@
 
     const baseDir = new URL(".", window.location.href).pathname.replace(/\/$/, "");
     const webBase = `${baseDir}/vscode-web`;
+    const { rawRepo, subDir, repoName } = globalThis._V86_LAUNCH_CONTEXT;
+
+    const mountPath = repoName
+      ? (subDir ? `/root/${repoName}/${subDir}` : `/root/${repoName}`)
+      : "/root";
+
+    const wsQuery = new URLSearchParams();
+    if (rawRepo) wsQuery.set("repo", rawRepo);
+    if (subDir) wsQuery.set("subdir", subDir);
 
     const builtinExtNames = [
       "theme-defaults",
@@ -67,7 +93,7 @@
   </script>
 
   <div id="v86-window">
-    <iframe id="v86-iframe" src="../browser-linux/v86-embed.html?xterm=false"></iframe>
+    <iframe id="v86-iframe"></iframe>
   </div>
 
   <script type="module">
@@ -76,6 +102,16 @@
     const v86Window = create_window("v86-window", { title: "Alpine VGA Display" });
     const v86Frame = document.getElementById("v86-iframe");
     const bridge = new BroadcastChannel("v86-bridge");
+    const { opfsStateKey } = globalThis._V86_LAUNCH_CONTEXT;
+
+    // Configure iframe stateKey before setting src so v86-embed boots from the repo's snapshot
+    const iframeUrl = new URL("../browser-linux/v86-embed.html", window.location.href);
+    iframeUrl.searchParams.set("xterm", "false");
+    if (opfsStateKey) {
+      v86Frame.dataset.stateKey = opfsStateKey;
+      iframeUrl.searchParams.set("stateKey", opfsStateKey);
+    }
+    v86Frame.src = iframeUrl.toString();
 
     bridge.addEventListener("message", (event) => {
       const data = event.data;
@@ -87,15 +123,14 @@
         return;
       }
 
-      // 2. Intercept getLocation BEFORE forwarding to v86-iframe
-      if (data.target === "v86-vm" && data.action === "getLocation") {
-        console.log("[v86] Handling getLocation:", data.id);
+
+      // 2. Intercept getLaunchContext BEFORE forwarding to v86-iframe
+      if (data.target === "v86-vm" && data.action === "getLaunchContext") {
         bridge.postMessage({
           source: "v86-vm",
           id: data.id,
           ok: true,
-          search: window.location.search,
-          href: window.location.href
+          ...globalThis._V86_LAUNCH_CONTEXT
         });
         return; // Prevent forwarding to v86Frame!
       }
@@ -110,3 +145,5 @@
       }
     });
   </script>
+</body>
+</html>
