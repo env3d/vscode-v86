@@ -59,6 +59,7 @@
   <script type="module" src="./vscode-web/out/nls.messages.js"></script>
 
   <script type="module">
+    // @ts-nocheck
     import { create } from "./vscode-web/out/vs/workbench/workbench.web.main.internal.js";
 
     const baseDir = new URL(".", window.location.href).pathname.replace(/\/$/, "");

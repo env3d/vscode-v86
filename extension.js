@@ -170,6 +170,26 @@ function registerDefaultHostCommands(bus, { bridge }) {
     bus.register("CLEAR_GIT_CREDS", () => {
       bridge.postMessage({ target: "v86-host", action: "clearGitCreds" });
     }),
+
+    // 7. Copy text to clipboard and optionally notify in VS Code
+    bus.register("COPY_CLIPBOARD", async (payload, rawPayload) => {
+      const code =
+        typeof payload === "object" && payload !== null
+          ? (payload.code || "").trim()
+          : String(payload ?? rawPayload ?? "").trim();
+
+      if (!code) return;
+
+      const message =
+        typeof payload === "object" && payload !== null && payload.message
+          ? payload.message
+          : `Code copied to clipboard: ${code}`;
+
+      await vscode.env.clipboard.writeText(code);
+      console.log(`[v86] ${message} (${code})`);
+      vscode.window.showInformationMessage(message);
+    }),
+    
   ];
 }
 // ====== End of host commands ======
