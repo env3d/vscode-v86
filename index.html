@@ -124,6 +124,7 @@
           v86Window.toggle();
           return;
         }
+
         if (data.action === "saveGitCreds" && data.creds?.token) {
           localStorage.setItem("v86_gh_creds", JSON.stringify(data.creds));
           Object.assign(globalThis._V86_LAUNCH_CONTEXT, {
@@ -133,6 +134,7 @@
           });
           return;
         }
+        
         if (data.action === "clearGitCreds") {
           localStorage.removeItem("v86_gh_creds");
           Object.assign(globalThis._V86_LAUNCH_CONTEXT, {
