@@ -2,8 +2,8 @@ const vscode = require("vscode");
 
 
 // ==== host commands ====
-// Extension can process termainl output from the v86 Alpine VM via OSC 777 escape sequences, e.g.:
-// Test this my issuing the following command in the Alpine VM terminal:
+// Extension can process terminal output from the v86 Alpine VM via OSC 777 escape sequences, e.g.:
+// Test this by issuing the following command in the Alpine VM terminal:
 // printf '\033]777;NOTIFY:Hello from Alpine!\007'
 
 const OSC_START = "\x1b]777;";
@@ -121,7 +121,7 @@ class HostCommandBus {
  */
 function registerDefaultHostCommands(bus, { bridge }) {
   return [
-    // 1. Submit LTI grade from pytest (conftest.py)
+    // 1. Submit LTI grade from pytest
     bus.register("REPORT_GRADE", async (payload, rawPayload) => {
       const body = typeof payload === "string" ? payload : rawPayload;
       try {
@@ -143,7 +143,7 @@ function registerDefaultHostCommands(bus, { bridge }) {
       }
     }),
 
-    // 2. Toggle/open the v86 VGA display drawer (e.g., when turtle.py or fb0 starts)
+    // 2. Toggle/open the v86 VGA display drawer
     bus.register("SHOW_DISPLAY", () => {
       bridge.postMessage({ target: "v86-host", action: "toggleDisplay" });
     }),
@@ -157,6 +157,18 @@ function registerDefaultHostCommands(bus, { bridge }) {
     bus.register("NOTIFY", (payload) => {
       const text = typeof payload === "object" ? payload.message : String(payload);
       if (text) vscode.window.showInformationMessage(text);
+    }),
+
+    // 5. Bubble GitHub credentials emitted from the VM up to host localStorage
+    bus.register("SAVE_GIT_CREDS", (payload) => {
+      if (payload && typeof payload === "object" && payload.token) {
+        bridge.postMessage({ target: "v86-host", action: "saveGitCreds", creds: payload });
+      }
+    }),
+
+    // 6. Clear invalid/revoked cached GitHub credentials from host localStorage
+    bus.register("CLEAR_GIT_CREDS", () => {
+      bridge.postMessage({ target: "v86-host", action: "clearGitCreds" });
     }),
   ];
 }
@@ -211,7 +223,7 @@ function vmRpc(action, payload = {}, timeoutMs = 15000) {
 }
 
 function shQuote(str) {
-  return `'${str.replace(/'/g, "'\\''")}'`;
+  return `'${String(str).replace(/'/g, "'\\''")}'`;
 }
 
 // --- 2. Alpine Linux Pseudoterminal (ttyS0) ---
@@ -391,7 +403,6 @@ function activate(context) {
   );
 
   // Extension loading progress notification
-
   let bootProgress = null;
   let resolveBoot = null;
   let bootFinished = false;
@@ -463,81 +474,132 @@ function activate(context) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("v86.mountWorkspace", async () => {
-      let repoName = "";
-      let repoUrl = "";
-      let mountPath = "/root";
-
-      try {
-        const res = await vmRpc("getLaunchContext");
-        repoName = res.repoName || "";
-        repoUrl = res.repoUrl || "";
-        mountPath = res.mountPath || "/root";
-      } catch (error) {
-        console.log("[v86] Error occurred while fetching repo info:", error);
-      }
-
-      const displayName = repoName || "Alpine (/root)";
-
-      if (repoName && repoUrl) {
-        const safeRepo = repoName.replace(/[^a-zA-Z0-9._-]/g, "_");
-        const sentinel = `/tmp/.clone_done_${safeRepo}`;
-
-        // 1. Log in as root on ttyS0 if still at the getty login prompt
-        const { output: ttyState } = await vmRpc("exec", {
-          cmd: "ps | grep -q '[t]tyS0' && printf LOGIN || printf READY"
-        }).catch(() => ({ output: "" }));
-
-        if ((ttyState || "").trim() === "LOGIN") {
-          await vmRpc("sendSerial0", { data: "root\r" }).catch(() => {});
-          await new Promise((r) => setTimeout(r, 400));
-        }
-
-        // 2. Check if this repo's sentinel already exists
-        const { output: sentinelState } = await vmRpc("exec", {
-          cmd: `[ -f ${shQuote(sentinel)} ] && printf DONE || printf PENDING`
-        }).catch(() => ({ output: "" }));
-
-        if ((sentinelState || "").trim() === "PENDING") {
-          vscode.window.showInformationMessage(`Cloning ${repoName} in Alpine VM...`);
-
-          // 3. Clone and cd on ttyS0, touching the repo-specific sentinel when done
-          const cloneCmd =
-            `cd /root && ` +
-            `([ -d ${shQuote(repoName)} ] || git clone ${shQuote(repoUrl)} ${shQuote(repoName)}) && ` +
-            `cd ${shQuote(mountPath)} ; touch ${shQuote(sentinel)}\r`;
-
-          await vmRpc("sendSerial0", { data: cloneCmd }).catch(() => {});
-
-          // 4. Wait via ttyS1 until git clone finishes before mounting the folder
-          for (let i = 0; i < 60; i++) {
-            await new Promise((r) => setTimeout(r, 500));
-            const { output } = await vmRpc("exec", {
-              cmd: `[ -f ${shQuote(sentinel)} ] && printf DONE`
-            }).catch(() => ({ output: "" }));
-            if ((output || "").trim() === "DONE") break;
-          }
-        }
-      } else if (repoName) {
-        vscode.window.showErrorMessage("Invalid repo URL or owner/repo slug; mounting /root.");
-      } else {
-        vscode.window.showInformationMessage("Mounting default /root workspace in Alpine VM...");
-      }
-
-      vscode.workspace.updateWorkspaceFolders(0, 0, {
-        uri: vscode.Uri.parse(`alpine:${mountPath}`),
-        name: displayName
-      });
-    })
-  );
-
-  context.subscriptions.push(
     vscode.commands.registerCommand("v86.openTerminal", () => {
       const term = vscode.window.createTerminal({
         name: "Alpine Linux",
         pty: createAlpinePty()
       });
       term.show();
+      return term;
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("v86.mountWorkspace", async () => {
+      let rawRepo = "";
+      let repoOwner = "";
+      let repoName = "";
+      let template = "";
+      let contextCode = "";
+      let subDir = "";
+      let mountPath = "/root";
+      let ghToken = "";
+      let ghName = "";
+      let ghEmail = "";
+
+      try {
+        const res = await vmRpc("getLaunchContext");
+        rawRepo = res.rawRepo || "";
+        repoOwner = res.repoOwner || "";
+        repoName = res.repoName || "";
+        template = res.template || "";
+        contextCode = res.contextCode ?? res.context_code ?? "";
+        subDir = res.subDir || "";
+        mountPath = res.mountPath || "/root";
+        ghToken = res.ghToken || "";
+        ghName = res.ghName || "";
+        ghEmail = res.ghEmail || "";
+      } catch (error) {
+        console.log("[v86] Error occurred while fetching launch context:", error);
+      }
+
+      const repoSlug = repoOwner && repoName ? `${repoOwner}/${repoName}` : rawRepo;
+      const displayName = repoName
+        ? (subDir ? `${repoName}/${subDir}` : repoName)
+        : "Alpine (/root)";
+
+      const buildInitCmd = () => {
+        const args = [];
+        if (repoSlug) args.push(`--repo ${shQuote(repoSlug)}`);
+        if (template) args.push(`--template ${shQuote(template)}`);
+        if (contextCode) args.push(`--context ${shQuote(contextCode)}`);
+        if (subDir) args.push(`--subdir ${shQuote(subDir)}`);
+        if (ghToken) args.push(`--token ${shQuote(ghToken)}`);
+        if (ghName) args.push(`--git-name ${shQuote(ghName)}`);
+        if (ghEmail) args.push(`--git-email ${shQuote(ghEmail)}`);
+        // Need to set HOME=/root so that v86-init can write to 
+        // /root/.gitconfig and /root/.git-credentials even without a shell login
+        return `HOME=/root /usr/local/bin/v86-init ${args.join(" ")}`;
+      };
+
+      if (repoSlug) {
+        const initCmd = buildInitCmd();
+
+        // Check whether ttyS0 is waiting at getty login: (fresh boot) or already logged in (snapshot)
+        const { output: ttyState } = await vmRpc("exec", {
+          cmd: "ps | grep -q '[t]tyS0' && printf LOGIN || printf READY"
+        }).catch(() => ({ output: "" }));
+
+        if ((ttyState || "").trim() === "LOGIN") {
+          // Fresh boot: open terminal first so gh-login Device Flow prompt is visible on ttyS0
+          await vscode.commands.executeCommand("v86.openTerminal");
+          await new Promise((r) => setTimeout(r, 200));
+
+          await vmRpc("sendSerial0", { data: "root\r" }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 400));
+
+          const initDonePromise = new Promise((resolve) => {
+            const disposable = hostCommands.register("INIT_DONE", (_payload, rawPayload) => {
+              disposable.dispose();
+              resolve((rawPayload || "").trim() || mountPath);
+            });
+          });
+
+          // Leading space keeps the command (and --token) out of ~/.ash_history
+          await vmRpc("sendSerial0", { data: ` ${initCmd} && cd ${shQuote(mountPath)}\r` }).catch(() => {});
+          const resolvedPath = await initDonePromise;
+          if (resolvedPath) mountPath = resolvedPath;
+        } else {
+          // Resumed snapshot (or already logged in): run v86-init silently over ttyS1
+          await vscode.window.withProgress(
+            {
+              location: vscode.ProgressLocation.Notification,
+              title: `Initializing snapshot ${displayName}...`,
+              cancellable: false,
+            },
+            async () => {
+              try {
+                const { output } = await vmRpc("exec", { cmd: initCmd }, 30000);
+                const match = (output || "").match(/\x1b\]777;INIT_DONE:([^\x07]+)\x07/);
+                if (match?.[1]) {
+                  mountPath = match[1].trim();
+                  vscode.window.showInformationMessage(`Workspace ${displayName} initialized.`);
+                } else {
+                  const errDetail = (output || "").replace(/\x1b\][^\x07]*\x07/g, "").trim();
+                  vscode.window.showErrorMessage(
+                    `Workspace initialization failed${errDetail ? `: ${errDetail}` : "."}`
+                  );
+                }
+              } catch (err) {
+                vscode.window.showErrorMessage(`Workspace initialization error: ${err.message}`);
+              }
+            }
+          );
+          await vscode.commands.executeCommand("v86.openTerminal");
+        }
+      } else {
+        // Bare /root launch: still inject cached GitHub credentials silently if available
+        if (ghToken) {
+          await vmRpc("exec", { cmd: buildInitCmd() }).catch(() => {});
+        }
+        vscode.window.showInformationMessage("Mounting default /root workspace in Alpine VM...");
+        await vscode.commands.executeCommand("v86.openTerminal");
+      }
+
+      vscode.workspace.updateWorkspaceFolders(0, 0, {
+        uri: vscode.Uri.parse(`alpine:${mountPath}`),
+        name: displayName
+      });
     })
   );
 
@@ -594,7 +656,7 @@ function activate(context) {
         vscode.window.showErrorMessage(`Failed to save VM state: ${err.message}`);
       } finally {
         setTimeout(() => {
-          saveStatusBtn.text = "$(save) Save VM";
+          saveStatusBtn.text = "$(save) Save v86";
         }, 3000);
       }
     })
@@ -617,7 +679,7 @@ function activate(context) {
           vscode.commands.executeCommand("workbench.action.reloadWindow");
         }, 500);
       } catch (err) {
-        resetStatusBtn.text = "$(refresh) Reset VM";
+        resetStatusBtn.text = "$(refresh) Reset v86";
         vscode.window.showErrorMessage(`Failed to reset VM: ${err.message}`);
       }
     })
@@ -629,7 +691,6 @@ function activate(context) {
         const status = await vmRpc("getStatus", {}, 2000);
         if (status.ready) {
           vscode.commands.executeCommand("v86.mountWorkspace");
-          vscode.commands.executeCommand("v86.openTerminal");
           return;
         }
       } catch {}

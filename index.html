@@ -12,11 +12,15 @@
     const webBase = `${baseDir}/vscode-web`;
     globalThis._VSCODE_FILE_ROOT = `${window.location.origin}${webBase}/out/`;
 
-    // Parse ?repo= / #repo= and optional ?subdir= / #subdir= once for both VS Code and v86
-    const search = new URLSearchParams(window.location.search);
-    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-    const rawRepo = (search.get("repo") || hash.get("repo") || "").trim();
-    const subDir = (search.get("subdir") || hash.get("subdir") || "").trim().replace(/^\/+|\/+$/g, "");
+    // Parse ?repo= / #repo=, ?template= / #template=, ?context_code= / #context_code=, and ?subdir= / #subdir=
+    const url = new URL(window.location.href);
+    const hash = new URLSearchParams(url.hash.replace(/^#/, ""));
+    const getParam = (key) => (url.searchParams.get(key) || hash.get(key) || "").trim();
+
+    const rawRepo = getParam("repo");
+    const rawTemplate = getParam("template");
+    const contextCode = getParam("context_code");
+    const subDir = getParam("subdir").replace(/^\/+|\/+$/g, "");
 
     const cleanedRepo = rawRepo.replace(/\.git\/?$/, "").replace(/^https?:\/\/github\.com\//i, "");
     const repoParts = cleanedRepo.split("/").filter(Boolean);
@@ -28,7 +32,29 @@
       ? (subDir ? `/root/${repoName}/${subDir}` : `/root/${repoName}`)
       : "/root";
 
-    globalThis._V86_LAUNCH_CONTEXT = { repoName, repoUrl, mountPath, opfsStateKey };  </script>
+    // Load cached GitHub credentials bubbled up from gh-login inside the VM
+    let savedCreds = {};
+    try {
+      savedCreds = JSON.parse(localStorage.getItem("v86_gh_creds") || "{}") || {};
+    } catch {}
+
+    globalThis._V86_LAUNCH_CONTEXT = {
+      rawRepo,
+      rawTemplate,
+      template: rawTemplate,
+      contextCode,
+      context_code: contextCode,
+      subDir,
+      repoOwner,
+      repoName,
+      repoUrl,
+      mountPath,
+      opfsStateKey,
+      ghToken: savedCreds.token || "",
+      ghName: savedCreds.name || "",
+      ghEmail: savedCreds.email || "",
+    };
+  </script>
 
   <script type="module" src="./vscode-web/out/nls.messages.js"></script>
 
@@ -37,39 +63,14 @@
 
     const baseDir = new URL(".", window.location.href).pathname.replace(/\/$/, "");
     const webBase = `${baseDir}/vscode-web`;
-    const { rawRepo, subDir, repoName } = globalThis._V86_LAUNCH_CONTEXT;
-
-    const mountPath = repoName
-      ? (subDir ? `/root/${repoName}/${subDir}` : `/root/${repoName}`)
-      : "/root";
-
-    const wsQuery = new URLSearchParams();
-    if (rawRepo) wsQuery.set("repo", rawRepo);
-    if (subDir) wsQuery.set("subdir", subDir);
-
-    const builtinExtNames = [
-      "theme-defaults",
-      "theme-seti",
-      "python",
-      "sql",
-      "javascript",
-      "json",
-      "markdown-basics"
-    ];
 
     const additionalBuiltinExtensions = [
-      // Your custom v86 extension at the root
+      // Custom v86 extension at the root
       {
         scheme: window.location.protocol.replace(":", ""),
         authority: window.location.host,
         path: `${baseDir}/`
       },
-      // // Built-in extensions inside ./vscode-web/extensions/
-      // ...builtinExtNames.map((name) => ({
-      //   scheme: window.location.protocol.replace(":", ""),
-      //   authority: window.location.host,
-      //   path: `${webBase}/extensions/${name}`
-      // }))
     ];
 
     create(document.body, {
@@ -78,7 +79,7 @@
         nameLong: "VSCode Web + v86 Alpine",
         applicationName: "alpine-vscode",
         version: "1.149.0-insider",
-        quality: "insider",        
+        quality: "insider",
         enableTelemetry: false,
         webEndpointUrlTemplate: `${window.location.origin}${webBase}`,
       },
@@ -88,7 +89,7 @@
         "workbench.enableExperiments": false,
         "workbench.startupEditor": "none"
       },
-      additionalBuiltinExtensions: additionalBuiltinExtensions
+      additionalBuiltinExtensions
     });
   </script>
 
@@ -117,12 +118,31 @@
       const data = event.data;
       if (!data) return;
 
-      // 1. Handle host-level UI actions
-      if (data.target === "v86-host" && data.action === "toggleDisplay") {
-        v86Window.toggle();
-        return;
+      // 1. Handle host-level UI & credential storage actions
+      if (data.target === "v86-host") {
+        if (data.action === "toggleDisplay") {
+          v86Window.toggle();
+          return;
+        }
+        if (data.action === "saveGitCreds" && data.creds?.token) {
+          localStorage.setItem("v86_gh_creds", JSON.stringify(data.creds));
+          Object.assign(globalThis._V86_LAUNCH_CONTEXT, {
+            ghToken: data.creds.token,
+            ghName: data.creds.name || "",
+            ghEmail: data.creds.email || "",
+          });
+          return;
+        }
+        if (data.action === "clearGitCreds") {
+          localStorage.removeItem("v86_gh_creds");
+          Object.assign(globalThis._V86_LAUNCH_CONTEXT, {
+            ghToken: "",
+            ghName: "",
+            ghEmail: "",
+          });
+          return;
+        }
       }
-
 
       // 2. Intercept getLaunchContext BEFORE forwarding to v86-iframe
       if (data.target === "v86-vm" && data.action === "getLaunchContext") {
@@ -132,7 +152,7 @@
           ok: true,
           ...globalThis._V86_LAUNCH_CONTEXT
         });
-        return; // Prevent forwarding to v86Frame!
+        return; // Prevent forwarding to v86Frame
       }
 
       // 3. Forward everything else to the v86 iframe
