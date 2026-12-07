@@ -189,7 +189,7 @@ function registerDefaultHostCommands(bus, { bridge }) {
       console.log(`[v86] ${message} (${code})`);
       vscode.window.showInformationMessage(message);
     }),
-    
+
   ];
 }
 // ====== End of host commands ======
@@ -448,6 +448,39 @@ function activate(context) {
   // Start immediately on extension activation
   startBootNotification();
 
+  // Track the active LLM progress notification so "llm initializing" / "generating..."
+  // can update a single toast instead of popping up a new one on every chunk/status update.
+  let llmProgress = null;
+  let resolveLlmProgress = null;
+
+  function setLlmNotification(message, { done = false } = {}) {
+    if (done) {
+      resolveLlmProgress?.();
+      llmProgress = null;
+      resolveLlmProgress = null;
+      return;
+    }
+
+    if (!llmProgress) {
+      vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "Alpine LLM",
+          cancellable: false,
+        },
+        (progress) => {
+          llmProgress = progress;
+          progress.report({ message });
+          return new Promise((resolve) => {
+            resolveLlmProgress = resolve;
+          });
+        }
+      );
+    } else {
+      llmProgress.report({ message });
+    }
+  }  
+
   bridge.addEventListener("message", (event) => {
     const msg = event.data;
     if (msg?.source !== "v86-vm") return;
@@ -472,6 +505,19 @@ function activate(context) {
           }
         });
     }
+    
+    // LLM related notifications
+    else if (msg.type === "llm-initializing") {
+      setLlmNotification(msg.message || "llm initializing");
+    } else if (msg.type === "llm-generating") {
+      setLlmNotification(msg.message || "generating...");
+    } else if (msg.type === "llm-ready" || msg.type === "llm-done") {
+      setLlmNotification("", { done: true });
+    } else if (msg.type === "llm-error") {
+      setLlmNotification("", { done: true });
+      vscode.window.showErrorMessage(msg.message || "llm error");
+    }
+
   });
 
   const fsProvider = new AlpineFileSystemProvider();

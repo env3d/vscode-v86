@@ -21,6 +21,7 @@
     const rawTemplate = getParam("template");
     const contextCode = getParam("context_code");
     const subDir = getParam("subdir").replace(/^\/+|\/+$/g, "");
+    const llm = getParam("llm") || "none";
 
     const cleanedRepo = rawRepo.replace(/\.git\/?$/, "").replace(/^https?:\/\/github\.com\//i, "");
     const repoParts = cleanedRepo.split("/").filter(Boolean);
@@ -50,6 +51,7 @@
       repoUrl,
       mountPath,
       opfsStateKey,
+      llm,
       ghToken: savedCreds.token || "",
       ghName: savedCreds.name || "",
       ghEmail: savedCreds.email || "",
@@ -109,6 +111,7 @@
     // Configure iframe stateKey before setting src so v86-embed boots from the repo's snapshot
     const iframeUrl = new URL("../browser-linux/v86-embed.html", window.location.href);
     iframeUrl.searchParams.set("xterm", "false");
+    iframeUrl.searchParams.set("llm", globalThis._V86_LAUNCH_CONTEXT.llm);
     if (opfsStateKey) {
       v86Frame.dataset.stateKey = opfsStateKey;
       iframeUrl.searchParams.set("stateKey", opfsStateKey);
