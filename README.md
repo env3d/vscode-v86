@@ -1,3 +1,13 @@
+# Development Instruction
+
+The only dependency is esbuild that that is only to bundle the ./src directory into  a single ./extension.js file.  Open the watch script in a terminal and it will watch for changes in the ./src directory and rebuild the extension.js file automatically.
+
+```
+npm run watch
+```
+
+Once ready just git push to the repo to serve since the ./extension.js file is already included in the repo and will be served by github pages.
+
 #  vscode-v86
 
 **vscode-v86** is a zero-backend, browser-based Computer Science lab environment that pairs an unpatched upstream **VS Code Web** workbench with an in-browser x86 **Alpine Linux** virtual machine (`v86`), served entirely from static hosting (such as GitHub Pages).
