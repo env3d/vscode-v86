@@ -5,10 +5,87 @@ const OSC_START = "\x1b]777;";
 const OSC_END = "\x07";
 const MAX_BUFFER_LEN = 65536;
 
+let activeBus = null;
+let oscBuffer = "";
+
+// Utility functions
+
+function setHostCommandBus(bus) {
+  activeBus = bus;
+}
+
+function partialPrefixLength(str, prefix) {
+  const maxCheck = Math.min(str.length, prefix.length - 1);
+  for (let len = maxCheck; len > 0; len--) {
+    if (str.endsWith(prefix.slice(0, len))) return len;
+  }
+  return 0;
+}
+
+function processChunk(chunk, onCleanText, bus = activeBus) {
+  oscBuffer += chunk;
+
+  while (true) {
+    const start = oscBuffer.indexOf(OSC_START);
+
+    if (start === -1) {
+      const keep = partialPrefixLength(oscBuffer, OSC_START);
+      const flushLen = oscBuffer.length - keep;
+      if (flushLen > 0) {
+        onCleanText(oscBuffer.slice(0, flushLen));
+        oscBuffer = oscBuffer.slice(flushLen);
+      }
+      return;
+    }
+
+    if (start > 0) {
+      onCleanText(oscBuffer.slice(0, start));
+      oscBuffer = oscBuffer.slice(start);
+    }
+
+    const end = oscBuffer.indexOf(OSC_END, OSC_START.length);
+    if (end === -1) {
+      if (oscBuffer.length > MAX_BUFFER_LEN) {
+        onCleanText(oscBuffer);
+        oscBuffer = "";
+      }
+      return;
+    }
+
+    const rawBody = oscBuffer.slice(OSC_START.length, end);
+    oscBuffer = oscBuffer.slice(end + 1);
+    bus?.dispatchRaw(rawBody);
+  }
+}
+
+function waitForInitDone(fallbackPath = "/root", timeoutMs = 30000) {
+  if (!activeBus) return Promise.resolve(fallbackPath);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let disposable = null;
+
+    const finish = (path) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      disposable?.dispose();
+      resolve((path || "").trim() || fallbackPath);
+    };
+
+    const timer = setTimeout(() => finish(fallbackPath), timeoutMs);
+
+    disposable = activeBus.register("INIT_DONE", (_payload, rawPayload) => {
+      finish(rawPayload);
+    });
+  });
+}
+
+// Key class for managing host command handlers and dispatching commands
+
 class HostCommandBus {
   constructor() {
     this._handlers = new Map();
-    this._buffer = "";
   }
 
   register(command, handler) {
@@ -26,48 +103,8 @@ class HostCommandBus {
     });
   }
 
-  processChunk(chunk, onCleanText) {
-    this._buffer += chunk;
-
-    while (true) {
-      const start = this._buffer.indexOf(OSC_START);
-
-      if (start === -1) {
-        const keep = this._partialPrefixLength(this._buffer, OSC_START);
-        const flushLen = this._buffer.length - keep;
-        if (flushLen > 0) {
-          onCleanText(this._buffer.slice(0, flushLen));
-          this._buffer = this._buffer.slice(flushLen);
-        }
-        return;
-      }
-
-      if (start > 0) {
-        onCleanText(this._buffer.slice(0, start));
-        this._buffer = this._buffer.slice(start);
-      }
-
-      const end = this._buffer.indexOf(OSC_END, OSC_START.length);
-      if (end === -1) {
-        if (this._buffer.length > MAX_BUFFER_LEN) {
-          onCleanText(this._buffer);
-          this._buffer = "";
-        }
-        return;
-      }
-
-      const rawBody = this._buffer.slice(OSC_START.length, end);
-      this._buffer = this._buffer.slice(end + 1);
-      this._dispatch(rawBody);
-    }
-  }
-
-  _partialPrefixLength(str, prefix) {
-    const maxCheck = Math.min(str.length, prefix.length - 1);
-    for (let len = maxCheck; len > 0; len--) {
-      if (str.endsWith(prefix.slice(0, len))) return len;
-    }
-    return 0;
+  dispatchRaw(rawBody) {
+    this._dispatch(rawBody);
   }
 
   _dispatch(rawBody) {
@@ -98,8 +135,18 @@ class HostCommandBus {
   }
 }
 
+// Utility function to register default host commands for common actions
+// Because bus is used in multiple places, this function is provided to register default commands 
+// when bus is passed in.  Alternative is to create a singleton bus instance.
+
 function registerDefaultHostCommands(bus) {
   return [
+    bus.register("INIT_DONE", (_payload, rawPayload) => {
+      const mountPath = (rawPayload || "").trim();
+      if (mountPath) {
+        console.log(`[v86] INIT_DONE received for ${mountPath}`);
+      }
+    }),
     bus.register("SHOW_DISPLAY", () => {
       bridge.postMessage({ target: "v86-host", action: "toggleDisplay" });
     }),
@@ -156,4 +203,7 @@ function registerDefaultHostCommands(bus) {
 module.exports = {
   HostCommandBus,
   registerDefaultHostCommands,
+  setHostCommandBus,
+  processChunk,
+  waitForInitDone,
 };

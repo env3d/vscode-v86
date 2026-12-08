@@ -1,6 +1,10 @@
 const vscode = require("vscode");
 const { bridge, attachBridgeRouter } = require("./bridgeClient");
-const { HostCommandBus, registerDefaultHostCommands } = require("./hostCommand");
+const {
+  HostCommandBus,
+  registerDefaultHostCommands,
+  setHostCommandBus,
+} = require("./hostCommand");
 const { AlpineFileSystemProvider } = require("./alpineFs");
 const { registerTerminalCommands } = require("./alpinePty");
 const { registerWorkspaceCommands } = require("./workspaceInit");
@@ -8,7 +12,8 @@ const { registerStatusBarCommands } = require("./statusBarCommands");
 
 function activate(context) {
   const hostCommands = new HostCommandBus();
-  attachBridgeRouter(hostCommands);
+  setHostCommandBus(hostCommands);
+  attachBridgeRouter();
   context.subscriptions.push(...registerDefaultHostCommands(hostCommands));
 
   let bootProgress = null;
@@ -109,7 +114,7 @@ function activate(context) {
   );
 
   registerTerminalCommands(context);
-  registerWorkspaceCommands(context, fsProvider, hostCommands);
+  registerWorkspaceCommands(context, fsProvider);
   registerStatusBarCommands(context);
 }
 

@@ -1,7 +1,8 @@
 const vscode = require("vscode");
 const { vmRpc, shQuote } = require("./bridgeClient");
+const { waitForInitDone } = require("./hostCommand");
 
-function registerWorkspaceCommands(context, fsProvider, hostCommands) {
+function registerWorkspaceCommands(context, fsProvider) {
   let isMounting = false;
 
   const openOrRevealAlpineTerminal = async () => {
@@ -76,51 +77,44 @@ function registerWorkspaceCommands(context, fsProvider, hostCommands) {
           }).catch(() => ({ output: "" }));
 
           if ((ttyState || "").trim() === "LOGIN") {
-            // Fresh boot: open terminal first so gh-login Device Flow prompt is visible on ttyS0
-            await openOrRevealAlpineTerminal();
-            await new Promise((r) => setTimeout(r, 200));
-
-            await vmRpc("sendSerial0", { data: "root\r" }).catch(() => {});
-            await new Promise((r) => setTimeout(r, 400));
-
-            let disposable = null;
-            const initDonePromise = hostCommands
-              ? new Promise((resolve) => {
-                  disposable = hostCommands.register("INIT_DONE", (_payload, rawPayload) => {
-                    resolve((rawPayload || "").trim() || mountPath);
-                  });
-                })
-              : Promise.resolve(mountPath);
-
-            try {
-              // Leading space keeps the command (and --token) out of ~/.ash_history
-              await vmRpc("sendSerial0", {
-                data: ` ${initCmd} && cd ${shQuote(mountPath)}\r`,
-              }).catch(() => {});
-
-              const resolvedPath = await Promise.race([
-                initDonePromise,
-                new Promise((resolve) => setTimeout(() => resolve(mountPath), 30000)),
-              ]);
-              if (resolvedPath) mountPath = resolvedPath;
-            } finally {
-              disposable?.dispose();
-            }
-          } else {
-            // Resumed snapshot (or already logged in): run v86-init silently over ttyS1
             await vscode.window.withProgress(
               {
                 location: vscode.ProgressLocation.Notification,
-                title: `Initializing snapshot ${displayName}...`,
+                title: `Mounting workspace ${displayName} in Alpine VM...`,
+                cancellable: false,
+              },
+              async () => {
+                // Fresh boot: open terminal first so gh-login Device Flow prompt is visible on ttyS0
+                await openOrRevealAlpineTerminal();
+                await new Promise((r) => setTimeout(r, 200));
+
+                const initDonePromise = waitForInitDone(mountPath, 30000);
+
+                await vmRpc("sendSerial0", { data: "root\r" }).catch(() => {});
+                await new Promise((r) => setTimeout(r, 400));
+
+                // Leading space keeps the command (and --token) out of ~/.ash_history
+                await vmRpc("sendSerial0", {
+                  data: ` ${initCmd} && cd ${shQuote(mountPath)}\r`,
+                }).catch(() => {});
+
+                mountPath = await initDonePromise;
+              });
+          } else {
+            // Resumed snapshot (or already logged in): run v86-init silently over ttyS1            
+            await vscode.window.withProgress(
+              {
+                location: vscode.ProgressLocation.Notification,
+                title: `Restoring workspace (untested) ${displayName}...`,
                 cancellable: false,
               },
               async () => {
                 try {
+                  await openOrRevealAlpineTerminal();
                   const { output } = await vmRpc("exec", { cmd: initCmd }, 30000);
                   const match = (output || "").match(/\x1b\]777;INIT_DONE:([^\x07]+)\x07/);
                   if (match?.[1]) {
-                    mountPath = match[1].trim();
-                    vscode.window.showInformationMessage(`Workspace ${displayName} initialized.`);
+                    mountPath = match[1].trim();                    
                   } else {
                     const errDetail = (output || "").replace(/\x1b\][^\x07]*\x07/g, "").trim();
                     vscode.window.showErrorMessage(
@@ -131,16 +125,23 @@ function registerWorkspaceCommands(context, fsProvider, hostCommands) {
                   vscode.window.showErrorMessage(`Workspace initialization error: ${err.message}`);
                 }
               }
-            );
-            await openOrRevealAlpineTerminal();
+            );            
           }
         } else {
-          // Bare /root launch: still inject cached GitHub credentials silently if available
-          if (ghToken) {
-            await vmRpc("exec", { cmd: buildInitCmd() }).catch(() => {});
-          }
-          vscode.window.showInformationMessage("Mounting default /root workspace in Alpine VM...");
-          await openOrRevealAlpineTerminal();
+          await vscode.window.withProgress(
+            {
+              location: vscode.ProgressLocation.Notification,
+              title: "Mounting default /root workspace in Alpine VM...",
+              cancellable: false,
+            },
+            async () => {
+              // Bare /root launch: still inject cached GitHub credentials silently if available
+              if (ghToken) {
+                await vmRpc("exec", { cmd: buildInitCmd() }).catch(() => {});
+              }
+              await openOrRevealAlpineTerminal();
+            }
+          );          
         }
 
         vscode.workspace.updateWorkspaceFolders(0, 0, {
@@ -163,8 +164,7 @@ function registerWorkspaceCommands(context, fsProvider, hostCommands) {
     for (let i = 0; i < 60; i++) {
       try {
         const status = await vmRpc("getStatus", {}, 2000);
-        if (status.ready) {
-          vscode.window.showInformationMessage("Alpine VM is ready, mounting workspace...");
+        if (status.ready) {          
           await vscode.commands.executeCommand("v86.mountWorkspace");
           return;
         }

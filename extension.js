@@ -7,73 +7,6 @@ var __commonJS = (cb, mod) => function __require() {
   }
 };
 
-// src/bridgeClient.js
-var require_bridgeClient = __commonJS({
-  "src/bridgeClient.js"(exports2, module2) {
-    var bridge2 = new BroadcastChannel("v86-bridge");
-    var pendingRpc = /* @__PURE__ */ new Map();
-    var serial0Listeners = /* @__PURE__ */ new Set();
-    function attachBridgeRouter2(hostCommands) {
-      bridge2.onmessage = (event) => {
-        const msg = event.data;
-        if (msg?.source !== "v86-vm") return;
-        if (msg.type === "serial0-output") {
-          if (hostCommands) {
-            hostCommands.processChunk(msg.data, (cleanText) => {
-              for (const listener of serial0Listeners) {
-                listener(cleanText);
-              }
-            });
-          } else {
-            for (const listener of serial0Listeners) {
-              listener(msg.data);
-            }
-          }
-          return;
-        }
-        if (msg.id) {
-          const entry = pendingRpc.get(msg.id);
-          if (entry) {
-            pendingRpc.delete(msg.id);
-            if (msg.ok) entry.resolve(msg);
-            else entry.reject(new Error(msg.error || "VM RPC error"));
-          }
-        }
-      };
-    }
-    function vmRpc(action, payload = {}, timeoutMs = 15e3) {
-      const id = Math.random().toString(36).slice(2, 10);
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pendingRpc.delete(id);
-          reject(new Error(`VM RPC timeout: ${action}`));
-        }, timeoutMs);
-        pendingRpc.set(id, {
-          resolve: (res) => {
-            clearTimeout(timer);
-            resolve(res);
-          },
-          reject: (err) => {
-            clearTimeout(timer);
-            reject(err);
-          }
-        });
-        bridge2.postMessage({ target: "v86-vm", id, action, ...payload });
-      });
-    }
-    function shQuote(str) {
-      return `'${String(str).replace(/'/g, "'\\''")}'`;
-    }
-    module2.exports = {
-      bridge: bridge2,
-      serial0Listeners,
-      attachBridgeRouter: attachBridgeRouter2,
-      vmRpc,
-      shQuote
-    };
-  }
-});
-
 // src/hostCommand.js
 var require_hostCommand = __commonJS({
   "src/hostCommand.js"(exports2, module2) {
@@ -82,10 +15,69 @@ var require_hostCommand = __commonJS({
     var OSC_START = "\x1B]777;";
     var OSC_END = "\x07";
     var MAX_BUFFER_LEN = 65536;
+    var activeBus = null;
+    var oscBuffer = "";
+    function setHostCommandBus2(bus) {
+      activeBus = bus;
+    }
+    function partialPrefixLength(str, prefix) {
+      const maxCheck = Math.min(str.length, prefix.length - 1);
+      for (let len = maxCheck; len > 0; len--) {
+        if (str.endsWith(prefix.slice(0, len))) return len;
+      }
+      return 0;
+    }
+    function processChunk(chunk, onCleanText, bus = activeBus) {
+      oscBuffer += chunk;
+      while (true) {
+        const start = oscBuffer.indexOf(OSC_START);
+        if (start === -1) {
+          const keep = partialPrefixLength(oscBuffer, OSC_START);
+          const flushLen = oscBuffer.length - keep;
+          if (flushLen > 0) {
+            onCleanText(oscBuffer.slice(0, flushLen));
+            oscBuffer = oscBuffer.slice(flushLen);
+          }
+          return;
+        }
+        if (start > 0) {
+          onCleanText(oscBuffer.slice(0, start));
+          oscBuffer = oscBuffer.slice(start);
+        }
+        const end = oscBuffer.indexOf(OSC_END, OSC_START.length);
+        if (end === -1) {
+          if (oscBuffer.length > MAX_BUFFER_LEN) {
+            onCleanText(oscBuffer);
+            oscBuffer = "";
+          }
+          return;
+        }
+        const rawBody = oscBuffer.slice(OSC_START.length, end);
+        oscBuffer = oscBuffer.slice(end + 1);
+        bus?.dispatchRaw(rawBody);
+      }
+    }
+    function waitForInitDone(fallbackPath = "/root", timeoutMs = 3e4) {
+      if (!activeBus) return Promise.resolve(fallbackPath);
+      return new Promise((resolve) => {
+        let settled = false;
+        let disposable = null;
+        const finish = (path) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          disposable?.dispose();
+          resolve((path || "").trim() || fallbackPath);
+        };
+        const timer = setTimeout(() => finish(fallbackPath), timeoutMs);
+        disposable = activeBus.register("INIT_DONE", (_payload, rawPayload) => {
+          finish(rawPayload);
+        });
+      });
+    }
     var HostCommandBus2 = class {
       constructor() {
         this._handlers = /* @__PURE__ */ new Map();
-        this._buffer = "";
       }
       register(command, handler) {
         if (!this._handlers.has(command)) {
@@ -100,42 +92,8 @@ var require_hostCommand = __commonJS({
           }
         });
       }
-      processChunk(chunk, onCleanText) {
-        this._buffer += chunk;
-        while (true) {
-          const start = this._buffer.indexOf(OSC_START);
-          if (start === -1) {
-            const keep = this._partialPrefixLength(this._buffer, OSC_START);
-            const flushLen = this._buffer.length - keep;
-            if (flushLen > 0) {
-              onCleanText(this._buffer.slice(0, flushLen));
-              this._buffer = this._buffer.slice(flushLen);
-            }
-            return;
-          }
-          if (start > 0) {
-            onCleanText(this._buffer.slice(0, start));
-            this._buffer = this._buffer.slice(start);
-          }
-          const end = this._buffer.indexOf(OSC_END, OSC_START.length);
-          if (end === -1) {
-            if (this._buffer.length > MAX_BUFFER_LEN) {
-              onCleanText(this._buffer);
-              this._buffer = "";
-            }
-            return;
-          }
-          const rawBody = this._buffer.slice(OSC_START.length, end);
-          this._buffer = this._buffer.slice(end + 1);
-          this._dispatch(rawBody);
-        }
-      }
-      _partialPrefixLength(str, prefix) {
-        const maxCheck = Math.min(str.length, prefix.length - 1);
-        for (let len = maxCheck; len > 0; len--) {
-          if (str.endsWith(prefix.slice(0, len))) return len;
-        }
-        return 0;
+      dispatchRaw(rawBody) {
+        this._dispatch(rawBody);
       }
       _dispatch(rawBody) {
         const sepIdx = rawBody.indexOf(":");
@@ -162,6 +120,12 @@ var require_hostCommand = __commonJS({
     };
     function registerDefaultHostCommands2(bus) {
       return [
+        bus.register("INIT_DONE", (_payload, rawPayload) => {
+          const mountPath = (rawPayload || "").trim();
+          if (mountPath) {
+            console.log(`[v86] INIT_DONE received for ${mountPath}`);
+          }
+        }),
         bus.register("SHOW_DISPLAY", () => {
           bridge2.postMessage({ target: "v86-host", action: "toggleDisplay" });
         }),
@@ -215,7 +179,73 @@ var require_hostCommand = __commonJS({
     }
     module2.exports = {
       HostCommandBus: HostCommandBus2,
-      registerDefaultHostCommands: registerDefaultHostCommands2
+      registerDefaultHostCommands: registerDefaultHostCommands2,
+      setHostCommandBus: setHostCommandBus2,
+      processChunk,
+      waitForInitDone
+    };
+  }
+});
+
+// src/bridgeClient.js
+var require_bridgeClient = __commonJS({
+  "src/bridgeClient.js"(exports2, module2) {
+    var vscode2 = require("vscode");
+    var { processChunk } = require_hostCommand();
+    var bridge2 = new BroadcastChannel("v86-bridge");
+    var pendingRpc = /* @__PURE__ */ new Map();
+    var serial0Listeners = /* @__PURE__ */ new Set();
+    function attachBridgeRouter2() {
+      bridge2.onmessage = (event) => {
+        const msg = event.data;
+        if (msg?.source !== "v86-vm") return;
+        if (msg.type === "serial0-output") {
+          processChunk(msg.data, (cleanText) => {
+            for (const listener of serial0Listeners) {
+              listener(cleanText);
+            }
+          });
+          return;
+        }
+        if (msg.id) {
+          const entry = pendingRpc.get(msg.id);
+          if (entry) {
+            pendingRpc.delete(msg.id);
+            if (msg.ok) entry.resolve(msg);
+            else entry.reject(new Error(msg.error || "VM RPC error"));
+          }
+        }
+      };
+    }
+    function vmRpc(action, payload = {}, timeoutMs = 15e3) {
+      const id = Math.random().toString(36).slice(2, 10);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingRpc.delete(id);
+          reject(new Error(`VM RPC timeout: ${action}`));
+        }, timeoutMs);
+        pendingRpc.set(id, {
+          resolve: (res) => {
+            clearTimeout(timer);
+            resolve(res);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        });
+        bridge2.postMessage({ target: "v86-vm", id, action, ...payload });
+      });
+    }
+    function shQuote(str) {
+      return `'${String(str).replace(/'/g, "'\\''")}'`;
+    }
+    module2.exports = {
+      bridge: bridge2,
+      serial0Listeners,
+      attachBridgeRouter: attachBridgeRouter2,
+      vmRpc,
+      shQuote
     };
   }
 });
@@ -414,7 +444,8 @@ var require_workspaceInit = __commonJS({
   "src/workspaceInit.js"(exports2, module2) {
     var vscode2 = require("vscode");
     var { vmRpc, shQuote } = require_bridgeClient();
-    function registerWorkspaceCommands2(context, fsProvider, hostCommands) {
+    var { waitForInitDone } = require_hostCommand();
+    function registerWorkspaceCommands2(context, fsProvider) {
       let isMounting = false;
       const openOrRevealAlpineTerminal = async () => {
         const existing = vscode2.window.terminals.find((t) => t.name === "Alpine Linux");
@@ -476,44 +507,40 @@ var require_workspaceInit = __commonJS({
                 cmd: "ps | grep -q '[t]tyS0' && printf LOGIN || printf READY"
               }).catch(() => ({ output: "" }));
               if ((ttyState || "").trim() === "LOGIN") {
-                await openOrRevealAlpineTerminal();
-                await new Promise((r) => setTimeout(r, 200));
-                await vmRpc("sendSerial0", { data: "root\r" }).catch(() => {
-                });
-                await new Promise((r) => setTimeout(r, 400));
-                let disposable = null;
-                const initDonePromise = hostCommands ? new Promise((resolve) => {
-                  disposable = hostCommands.register("INIT_DONE", (_payload, rawPayload) => {
-                    resolve((rawPayload || "").trim() || mountPath);
-                  });
-                }) : Promise.resolve(mountPath);
-                try {
-                  await vmRpc("sendSerial0", {
-                    data: ` ${initCmd} && cd ${shQuote(mountPath)}\r`
-                  }).catch(() => {
-                  });
-                  const resolvedPath = await Promise.race([
-                    initDonePromise,
-                    new Promise((resolve) => setTimeout(() => resolve(mountPath), 3e4))
-                  ]);
-                  if (resolvedPath) mountPath = resolvedPath;
-                } finally {
-                  disposable?.dispose();
-                }
+                await vscode2.window.withProgress(
+                  {
+                    location: vscode2.ProgressLocation.Notification,
+                    title: `Mounting workspace ${displayName} in Alpine VM...`,
+                    cancellable: false
+                  },
+                  async () => {
+                    await openOrRevealAlpineTerminal();
+                    await new Promise((r) => setTimeout(r, 200));
+                    const initDonePromise = waitForInitDone(mountPath, 3e4);
+                    await vmRpc("sendSerial0", { data: "root\r" }).catch(() => {
+                    });
+                    await new Promise((r) => setTimeout(r, 400));
+                    await vmRpc("sendSerial0", {
+                      data: ` ${initCmd} && cd ${shQuote(mountPath)}\r`
+                    }).catch(() => {
+                    });
+                    mountPath = await initDonePromise;
+                  }
+                );
               } else {
                 await vscode2.window.withProgress(
                   {
                     location: vscode2.ProgressLocation.Notification,
-                    title: `Initializing snapshot ${displayName}...`,
+                    title: `Restoring workspace (untested) ${displayName}...`,
                     cancellable: false
                   },
                   async () => {
                     try {
+                      await openOrRevealAlpineTerminal();
                       const { output } = await vmRpc("exec", { cmd: initCmd }, 3e4);
                       const match = (output || "").match(/\x1b\]777;INIT_DONE:([^\x07]+)\x07/);
                       if (match?.[1]) {
                         mountPath = match[1].trim();
-                        vscode2.window.showInformationMessage(`Workspace ${displayName} initialized.`);
                       } else {
                         const errDetail = (output || "").replace(/\x1b\][^\x07]*\x07/g, "").trim();
                         vscode2.window.showErrorMessage(
@@ -525,15 +552,22 @@ var require_workspaceInit = __commonJS({
                     }
                   }
                 );
-                await openOrRevealAlpineTerminal();
               }
             } else {
-              if (ghToken) {
-                await vmRpc("exec", { cmd: buildInitCmd() }).catch(() => {
-                });
-              }
-              vscode2.window.showInformationMessage("Mounting default /root workspace in Alpine VM...");
-              await openOrRevealAlpineTerminal();
+              await vscode2.window.withProgress(
+                {
+                  location: vscode2.ProgressLocation.Notification,
+                  title: "Mounting default /root workspace in Alpine VM...",
+                  cancellable: false
+                },
+                async () => {
+                  if (ghToken) {
+                    await vmRpc("exec", { cmd: buildInitCmd() }).catch(() => {
+                    });
+                  }
+                  await openOrRevealAlpineTerminal();
+                }
+              );
             }
             vscode2.workspace.updateWorkspaceFolders(0, 0, {
               uri: vscode2.Uri.parse(`alpine:${mountPath}`),
@@ -553,7 +587,6 @@ var require_workspaceInit = __commonJS({
           try {
             const status = await vmRpc("getStatus", {}, 2e3);
             if (status.ready) {
-              vscode2.window.showInformationMessage("Alpine VM is ready, mounting workspace...");
               await vscode2.commands.executeCommand("v86.mountWorkspace");
               return;
             }
@@ -655,14 +688,19 @@ var require_statusBarCommands = __commonJS({
 // src/extension.js
 var vscode = require("vscode");
 var { bridge, attachBridgeRouter } = require_bridgeClient();
-var { HostCommandBus, registerDefaultHostCommands } = require_hostCommand();
+var {
+  HostCommandBus,
+  registerDefaultHostCommands,
+  setHostCommandBus
+} = require_hostCommand();
 var { AlpineFileSystemProvider } = require_alpineFs();
 var { registerTerminalCommands } = require_alpinePty();
 var { registerWorkspaceCommands } = require_workspaceInit();
 var { registerStatusBarCommands } = require_statusBarCommands();
 function activate(context) {
   const hostCommands = new HostCommandBus();
-  attachBridgeRouter(hostCommands);
+  setHostCommandBus(hostCommands);
+  attachBridgeRouter();
   context.subscriptions.push(...registerDefaultHostCommands(hostCommands));
   let bootProgress = null;
   let resolveBoot = null;
@@ -751,7 +789,7 @@ function activate(context) {
     })
   );
   registerTerminalCommands(context);
-  registerWorkspaceCommands(context, fsProvider, hostCommands);
+  registerWorkspaceCommands(context, fsProvider);
   registerStatusBarCommands(context);
 }
 function deactivate() {
