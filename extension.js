@@ -237,6 +237,18 @@ var require_bridgeClient = __commonJS({
         bridge2.postMessage({ target: "v86-vm", id, action, ...payload });
       });
     }
+    async function runInSerial0(cmd) {
+      const existing = vscode2.window.terminals.find((t) => t.name === "Alpine Linux");
+      if (existing) {
+        existing.show();
+      } else {
+        await vscode2.commands.executeCommand("v86.openTerminal");
+      }
+      await vmRpc("sendSerial0", {
+        data: `\r${cmd}\r`,
+        focus: true
+      });
+    }
     function shQuote(str) {
       return `'${String(str).replace(/'/g, "'\\''")}'`;
     }
@@ -245,7 +257,8 @@ var require_bridgeClient = __commonJS({
       serial0Listeners,
       attachBridgeRouter: attachBridgeRouter2,
       vmRpc,
-      shQuote
+      shQuote,
+      runInSerial0
     };
   }
 });
@@ -689,7 +702,7 @@ var require_statusBarCommands = __commonJS({
 var require_alpineScm = __commonJS({
   "src/alpineScm.js"(exports2, module2) {
     var vscode2 = require("vscode");
-    var { vmRpc, shQuote } = require_bridgeClient();
+    var { vmRpc, runInSerial0, shQuote } = require_bridgeClient();
     function getAlpineRepoUri() {
       const folder = vscode2.workspace.workspaceFolders?.find((f) => f.uri.scheme === "alpine");
       return folder ? folder.uri : vscode2.Uri.parse("alpine:/root");
@@ -699,18 +712,6 @@ var require_alpineScm = __commonJS({
       const p = uri.path || "/";
       if (root === "/") return p.replace(/^\/+/, "");
       return p.startsWith(root + "/") ? p.slice(root.length + 1) : p.replace(/^\/+/, "");
-    }
-    async function runInSerial0(cmd, { submit = true } = {}) {
-      const existing = vscode2.window.terminals.find((t) => t.name === "Alpine Linux");
-      if (existing) {
-        existing.show();
-      } else {
-        await vscode2.commands.executeCommand("v86.openTerminal");
-      }
-      await vmRpc("sendSerial0", {
-        data: submit ? `${cmd}\r` : cmd,
-        focus: true
-      });
     }
     function registerAlpineScm2(context) {
       const rootUri = getAlpineRepoUri();
@@ -792,6 +793,71 @@ var require_alpineScm = __commonJS({
   }
 });
 
+// src/alpineRun.js
+var require_alpineRun = __commonJS({
+  "src/alpineRun.js"(exports2, module2) {
+    var vscode2 = require("vscode");
+    var { runInSerial0, shQuote } = require_bridgeClient();
+    function getAlpineRepoDir() {
+      const folder = vscode2.workspace.workspaceFolders?.find((f) => f.uri.scheme === "alpine");
+      return folder ? folder.uri.path : "/root";
+    }
+    function getRunnerCommand(filePath, quotedTarget) {
+      const lower = filePath.toLowerCase();
+      if (lower.endsWith(".py")) {
+        return `python3 ${quotedTarget}`;
+      }
+      if (lower.endsWith(".sh")) {
+        return `bash ${quotedTarget}`;
+      }
+      return null;
+    }
+    var AlpineScriptDebugProvider = class {
+      provideDebugConfigurations() {
+        return [
+          {
+            type: "alpine-runner",
+            request: "launch",
+            name: "Run Current Python or Bash Script in Alpine",
+            program: "${file}"
+          }
+        ];
+      }
+      async resolveDebugConfiguration() {
+        const editor = vscode2.window.activeTextEditor;
+        const uri = editor?.document.uri;
+        if (!uri || uri.scheme !== "alpine") {
+          vscode2.window.showWarningMessage("Open a .py or .sh file in the Alpine workspace to run it.");
+          return void 0;
+        }
+        const cwd = getAlpineRepoDir();
+        const filePath = uri.path;
+        const relPath = filePath.startsWith(cwd + "/") ? filePath.slice(cwd.length + 1) : filePath;
+        const runnerCmd = getRunnerCommand(filePath, shQuote(relPath));
+        if (!runnerCmd) {
+          vscode2.window.showWarningMessage("Only .py and .sh files are supported by the Alpine runner.");
+          return void 0;
+        }
+        await editor.document.save();
+        await runInSerial0(`cd ${shQuote(cwd)} && ${runnerCmd}`);
+        return void 0;
+      }
+    };
+    function registerAlpineRun2(context) {
+      const provider = new AlpineScriptDebugProvider();
+      context.subscriptions.push(
+        vscode2.debug.registerDebugConfigurationProvider("alpine-runner", provider),
+        vscode2.debug.registerDebugConfigurationProvider(
+          "alpine-runner",
+          provider,
+          vscode2.DebugConfigurationProviderTriggerKind.Dynamic
+        )
+      );
+    }
+    module2.exports = { registerAlpineRun: registerAlpineRun2 };
+  }
+});
+
 // src/extension.js
 var vscode = require("vscode");
 var { bridge, attachBridgeRouter } = require_bridgeClient();
@@ -805,6 +871,7 @@ var { registerTerminalCommands } = require_alpinePty();
 var { registerWorkspaceCommands } = require_workspaceInit();
 var { registerStatusBarCommands } = require_statusBarCommands();
 var { registerAlpineScm } = require_alpineScm();
+var { registerAlpineRun } = require_alpineRun();
 function activate(context) {
   const hostCommands = new HostCommandBus();
   setHostCommandBus(hostCommands);
@@ -900,6 +967,7 @@ function activate(context) {
   registerWorkspaceCommands(context, fsProvider);
   registerStatusBarCommands(context);
   registerAlpineScm(context);
+  registerAlpineRun(context);
 }
 function deactivate() {
 }

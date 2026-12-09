@@ -13,6 +13,13 @@
     "onFileSystem:alpine"
   ],
   "contributes": {
+    "debuggers": [
+      {
+        "type": "alpine-runner",
+        "label": "Alpine Script Runner (VM)",
+        "languages": ["python", "shellscript"]
+      }
+    ],
     "commands": [
       {
         "command": "v86.mountWorkspace",

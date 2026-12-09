@@ -53,6 +53,21 @@ function vmRpc(action, payload = {}, timeoutMs = 15000) {
   });
 }
 
+async function runInSerial0(cmd) {
+  const existing = vscode.window.terminals.find((t) => t.name === "Alpine Linux");
+  if (existing) {
+    existing.show();
+  } else {
+    await vscode.commands.executeCommand("v86.openTerminal");
+  }
+
+  await vmRpc("sendSerial0", {
+    data: `\r${cmd}\r`,
+    focus: true,
+  });
+}
+
+
 function shQuote(str) {
   return `'${String(str).replace(/'/g, "'\\''")}'`;
 }
@@ -63,4 +78,5 @@ module.exports = {
   attachBridgeRouter,
   vmRpc,
   shQuote,
+  runInSerial0
 };

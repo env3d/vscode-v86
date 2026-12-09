@@ -1,5 +1,5 @@
 const vscode = require("vscode");
-const { vmRpc, shQuote } = require("./bridgeClient");
+const { vmRpc, runInSerial0, shQuote } = require("./bridgeClient");
 
 function getAlpineRepoUri() {
   const folder = vscode.workspace.workspaceFolders?.find((f) => f.uri.scheme === "alpine");
@@ -11,20 +11,6 @@ function toRelPath(repoRootPath, uri) {
   const p = uri.path || "/";
   if (root === "/") return p.replace(/^\/+/, "");
   return p.startsWith(root + "/") ? p.slice(root.length + 1) : p.replace(/^\/+/, "");
-}
-
-async function runInSerial0(cmd, { submit = true } = {}) {
-  const existing = vscode.window.terminals.find((t) => t.name === "Alpine Linux");
-  if (existing) {
-    existing.show();
-  } else {
-    await vscode.commands.executeCommand("v86.openTerminal");
-  }
-
-  await vmRpc("sendSerial0", {
-    data: submit ? `${cmd}\r` : cmd,
-    focus: true,
-  });
 }
 
 function registerAlpineScm(context) {
