@@ -166,18 +166,25 @@ function registerDefaultHostCommands(bus) {
         });
       }
     }),
-    bus.register("GITHUB_CODE", async (payload, rawPayload) => {
-      const code = (typeof payload === "string" ? payload : rawPayload || "").trim();
+    bus.register("CLEAR_GIT_CREDS", () => {
+      bridge.postMessage({ target: "v86-host", action: "clearGitCreds" });
+    }),
+    bus.register("COPY_CLIPBOARD", async (payload, rawPayload) => {
+      const code =
+        typeof payload === "object" && payload !== null
+          ? (payload.code || "").trim()
+          : String(payload ?? rawPayload ?? "").trim();
+
       if (!code) return;
 
-      const picked = await vscode.window.showInformationMessage(
-        `GitHub Device Code: ${code}`,
-        "Copy Code"
-      );
-      if (picked === "Copy Code") {
-        await vscode.env.clipboard.writeText(code);
-        vscode.window.showInformationMessage(`Copied ${code} to clipboard.`);
-      }
+      const message =
+        typeof payload === "object" && payload !== null && payload.message
+          ? payload.message
+          : `Code copied to clipboard: ${code}`;
+
+      await vscode.env.clipboard.writeText(code);
+      console.log(`[v86] ${message} (${code})`);
+      vscode.window.showInformationMessage(message);
     }),
     bus.register("REPORT_GRADE", async (payload, rawPayload) => {
       const body = typeof payload === "string" ? payload : JSON.stringify(payload ?? rawPayload);
