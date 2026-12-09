@@ -33,8 +33,24 @@
       {
         "command": "v86.toggleDisplay",
         "title": "Alpine v86: Toggle raw display"
-      }
+      },
+      { "command": "v86.scm.refresh", "title": "Refresh", "icon": "$(refresh)" },
+      { "command": "v86.scm.stage", "title": "Stage Changes", "icon": "$(add)" },
+      { "command": "v86.scm.unstage", "title": "Unstage Changes", "icon": "$(remove)" },
+      { "command": "v86.scm.commit", "title": "Commit", "icon": "$(check)" },
+      { "command": "v86.scm.push", "title": "Push", "icon": "$(cloud-upload)" }
     ],
+    "menus": {
+      "scm/title": [                
+        { "command": "v86.scm.commit", "when": "scmProvider == alpine-git", "group": "navigation" },
+        { "command": "v86.scm.refresh", "when": "scmProvider == alpine-git", "group": "navigation" },
+        { "command": "v86.scm.push", "when": "scmProvider == alpine-git", "group": "navigation" }
+      ],
+      "scm/resourceState/context": [
+        { "command": "v86.scm.stage", "when": "scmProvider == alpine-git && scmResourceGroup == workingTree", "group": "inline" },
+        { "command": "v86.scm.unstage", "when": "scmProvider == alpine-git && scmResourceGroup == staged", "group": "inline" }
+      ]
+    },
     "terminal": {
       "profiles": [
         {

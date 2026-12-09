@@ -9,6 +9,7 @@ const { AlpineFileSystemProvider } = require("./alpineFs");
 const { registerTerminalCommands } = require("./alpinePty");
 const { registerWorkspaceCommands } = require("./workspaceInit");
 const { registerStatusBarCommands } = require("./statusBarCommands");
+const { registerAlpineScm } = require("./alpineScm");
 
 function activate(context) {
   const hostCommands = new HostCommandBus();
@@ -116,6 +117,7 @@ function activate(context) {
   registerTerminalCommands(context);
   registerWorkspaceCommands(context, fsProvider);
   registerStatusBarCommands(context);
+  registerAlpineScm(context);
 }
 
 function deactivate() {}
