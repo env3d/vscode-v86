@@ -1,11 +1,10 @@
 const vscode = require("vscode");
-const { processChunk } = require("./hostCommand");
 
 const bridge = new BroadcastChannel("v86-bridge");
 const pendingRpc = new Map();
 const serial0Listeners = new Set();
 
-function attachBridgeRouter() {
+function attachBridgeRouter(processChunk) {
   bridge.onmessage = (event) => {
     const msg = event.data;
     if (msg?.source !== "v86-vm") return;

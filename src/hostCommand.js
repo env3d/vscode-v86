@@ -165,9 +165,11 @@ function registerDefaultHostCommands(bus) {
           creds: payload,
         });
       }
+      vscode.window.showInformationMessage("GitHub credentials saved");
     }),
     bus.register("CLEAR_GIT_CREDS", () => {
       bridge.postMessage({ target: "v86-host", action: "clearGitCreds" });
+      vscode.window.showInformationMessage("GitHub credentials cleared");
     }),
     bus.register("COPY_CLIPBOARD", async (payload, rawPayload) => {
       const code =

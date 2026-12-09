@@ -1,5 +1,5 @@
 const vscode = require("vscode");
-const { serial0Listeners, vmRpc } = require("./bridgeClient");
+const { serial0Listeners, vmRpc, bridge } = require("./bridgeClient");
 
 function createAlpinePty() {
   const writeEmitter = new vscode.EventEmitter();
@@ -24,6 +24,10 @@ function createAlpinePty() {
     },
     handleInput(data) {
       vmRpc("sendSerial0", { data }).catch(() => {});
+      // refresh when new terminal commands are sent (e.g. after pressing Enter)
+      if (data && (data.includes("\r") || data.includes("\n"))) {        
+        bridge.dispatchEvent(new Event("v86:refresh"));
+      }
     },
     setDimensions(dimensions) {
       vmRpc("resize", {

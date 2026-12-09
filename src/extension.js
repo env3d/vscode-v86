@@ -4,6 +4,7 @@ const {
   HostCommandBus,
   registerDefaultHostCommands,
   setHostCommandBus,
+  processChunk,
 } = require("./hostCommand");
 const { AlpineFileSystemProvider } = require("./alpineFs");
 const { registerTerminalCommands } = require("./alpinePty");
@@ -15,7 +16,7 @@ const { registerAlpineRun } = require("./alpineRun");
 function activate(context) {
   const hostCommands = new HostCommandBus();
   setHostCommandBus(hostCommands);
-  attachBridgeRouter();
+  attachBridgeRouter(processChunk);
   context.subscriptions.push(...registerDefaultHostCommands(hostCommands));
 
   let bootProgress = null;
@@ -112,14 +113,46 @@ function activate(context) {
   context.subscriptions.push(
     vscode.workspace.registerFileSystemProvider("alpine", fsProvider, {
       isCaseSensitive: true,
+    }),
+    // refresh event when any alpine file is changed or saved
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      if (event.document.uri.scheme === "alpine" && event.contentChanges.length > 0) {
+        bridge.dispatchEvent(new Event("v86:refresh"));
+      }
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc.uri.scheme === "alpine") {
+        bridge.dispatchEvent(new Event("v86:refresh"));
+      }
     })
   );
 
   registerTerminalCommands(context);
   registerWorkspaceCommands(context, fsProvider);
   registerStatusBarCommands(context);
-  registerAlpineScm(context);
+  const scm = registerAlpineScm(context);
   registerAlpineRun(context);
+
+  // Refresh Explorer and SCM when Alpine VM signals a refresh event 
+  let refreshTimer = null;
+  const onRefresh = () => {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(async () => {
+      try {
+        await vscode.commands.executeCommand("workbench.files.action.refreshFilesExplorer");
+      } catch {}
+      await scm.refresh();
+    }, 1000);
+  };
+
+  bridge.addEventListener("v86:refresh", onRefresh);
+  context.subscriptions.push({
+    dispose: () => {
+      clearTimeout(refreshTimer);
+      bridge.removeEventListener("v86:refresh", onRefresh);
+    },
+  });
+
 }
 
 function deactivate() {}

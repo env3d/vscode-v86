@@ -98,6 +98,7 @@ function registerAlpineScm(context) {
   );
 
   refresh();
+  return { refresh };
 }
 
 module.exports = { registerAlpineScm };
