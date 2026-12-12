@@ -816,46 +816,26 @@ var require_alpineRun = __commonJS({
       }
       return null;
     }
-    var AlpineScriptDebugProvider = class {
-      provideDebugConfigurations() {
-        return [
-          {
-            type: "alpine-runner",
-            request: "launch",
-            name: "Run Current Python or Bash Script in Alpine",
-            program: "${file}"
-          }
-        ];
-      }
-      async resolveDebugConfiguration() {
-        const editor = vscode2.window.activeTextEditor;
-        const uri = editor?.document.uri;
-        if (!uri || uri.scheme !== "alpine") {
-          vscode2.window.showWarningMessage("Open a .py or .sh file in the Alpine workspace to run it.");
-          return void 0;
-        }
-        const cwd = getAlpineRepoDir();
-        const filePath = uri.path;
-        const relPath = filePath.startsWith(cwd + "/") ? filePath.slice(cwd.length + 1) : filePath;
-        const runnerCmd = getRunnerCommand(filePath, shQuote(relPath));
-        if (!runnerCmd) {
-          vscode2.window.showWarningMessage("Only .py and .sh files are supported by the Alpine runner.");
-          return void 0;
-        }
-        await editor.document.save();
-        await runInSerial0(`cd ${shQuote(cwd)} && ${runnerCmd}`);
-        return void 0;
-      }
-    };
     function registerAlpineRun2(context) {
-      const provider = new AlpineScriptDebugProvider();
       context.subscriptions.push(
-        vscode2.debug.registerDebugConfigurationProvider("alpine-runner", provider),
-        vscode2.debug.registerDebugConfigurationProvider(
-          "alpine-runner",
-          provider,
-          vscode2.DebugConfigurationProviderTriggerKind.Dynamic
-        )
+        vscode2.commands.registerCommand("v86.runScript", async () => {
+          const editor = vscode2.window.activeTextEditor;
+          const uri = editor?.document.uri;
+          if (!uri || uri.scheme !== "alpine") {
+            vscode2.window.showWarningMessage("Open a .py or .sh file in the Alpine workspace to run it.");
+            return;
+          }
+          const cwd = getAlpineRepoDir();
+          const filePath = uri.path;
+          const relPath = filePath.startsWith(cwd + "/") ? filePath.slice(cwd.length + 1) : filePath;
+          const runnerCmd = getRunnerCommand(filePath, shQuote(relPath));
+          if (!runnerCmd) {
+            vscode2.window.showWarningMessage("Only .py and .sh files are supported by the Alpine runner.");
+            return;
+          }
+          await editor.document.save();
+          await runInSerial0(`cd ${shQuote(cwd)} && ${runnerCmd}`);
+        })
       );
     }
     module2.exports = { registerAlpineRun: registerAlpineRun2 };

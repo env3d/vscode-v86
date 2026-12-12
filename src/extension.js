@@ -130,7 +130,7 @@ function activate(context) {
   registerTerminalCommands(context);
   registerWorkspaceCommands(context, fsProvider);
   registerStatusBarCommands(context);
-  const scm = registerAlpineScm(context);
+  const scm = registerAlpineScm(context);  
   registerAlpineRun(context);
 
   // Refresh Explorer and SCM when Alpine VM signals a refresh event 

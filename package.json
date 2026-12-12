@@ -13,13 +13,6 @@
     "onFileSystem:alpine"
   ],
   "contributes": {
-    "debuggers": [
-      {
-        "type": "alpine-runner",
-        "label": "Alpine Script Runner (VM)",
-        "languages": ["python", "shellscript"]
-      }
-    ],
     "commands": [
       {
         "command": "v86.mountWorkspace",
@@ -45,7 +38,12 @@
       { "command": "v86.scm.stage", "title": "Stage Changes", "icon": "$(add)" },
       { "command": "v86.scm.unstage", "title": "Unstage Changes", "icon": "$(remove)" },
       { "command": "v86.scm.commit", "title": "Commit", "icon": "$(check)" },
-      { "command": "v86.scm.push", "title": "Push", "icon": "$(cloud-upload)" }
+      { "command": "v86.scm.push", "title": "Push", "icon": "$(cloud-upload)" },
+      {
+        "command": "v86.runScript",
+        "title": "Run Script in Alpine",
+        "icon": "$(play)"
+      }
     ],
     "menus": {
       "scm/title": [                
@@ -56,6 +54,13 @@
       "scm/resourceState/context": [
         { "command": "v86.scm.stage", "when": "scmProvider == alpine-git && scmResourceGroup == workingTree", "group": "inline" },
         { "command": "v86.scm.unstage", "when": "scmProvider == alpine-git && scmResourceGroup == staged", "group": "inline" }
+      ],
+      "editor/title": [
+        {
+          "command": "v86.runScript",
+          "when": "editorLangId == python || editorLangId == shellscript",
+          "group": "navigation"
+        }
       ]
     },
     "terminal": {

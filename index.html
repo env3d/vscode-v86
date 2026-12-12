@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
   <title>VS Code Web</title>
   <link rel="stylesheet" href="./vscode-web/out/vs/workbench/workbench.web.main.internal.css" />
+  <!-- Hiding Run and Debug Activity Bar button -->
+  <style>
+    /* Hide the Run and Debug Activity Bar button */
+    .monaco-workbench .activitybar .action-item:has(a.action-label[aria-label*="Run and Debug"]),
+    .monaco-workbench .activitybar .action-item:has(.codicon-debug-alt),
+    .monaco-workbench .activitybar .action-item:has(.codicon-debug-alt-small) {
+      display: none !important;
+    }
+  </style>  
 </head>
 <body aria-label="">
   <script>
