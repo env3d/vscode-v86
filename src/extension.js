@@ -12,6 +12,7 @@ const { registerWorkspaceCommands } = require("./workspaceInit");
 const { registerStatusBarCommands } = require("./statusBarCommands");
 const { registerAlpineScm } = require("./alpineScm");
 const { registerAlpineRun } = require("./alpineRun");
+const { registerAlpineSearchView } = require("./alpineSearchView");
 
 function activate(context) {
   const hostCommands = new HostCommandBus();
@@ -132,6 +133,13 @@ function activate(context) {
   registerStatusBarCommands(context);
   const scm = registerAlpineScm(context);  
   registerAlpineRun(context);
+  registerAlpineSearchView(context);
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("workbench.action.chat.triggerSetup", () => {
+      vscode.window.showInformationMessage("AI is not available in this lab environment.");
+    })
+  );
 
   // Refresh Explorer and SCM when Alpine VM signals a refresh event 
   let refreshTimer = null;

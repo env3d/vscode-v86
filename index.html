@@ -13,6 +13,13 @@
     .monaco-workbench .activitybar .action-item:has(.codicon-debug-alt-small) {
       display: none !important;
     }
+    .monaco-workbench .activitybar .action-item:has(a.action-label[aria-label*="Search"]:not([aria-label*="Alpine"])) {
+      display: none !important;
+    }    
+    .monaco-workbench .activitybar .action-item:has(a.action-label[aria-label*="Accounts"]),
+    .monaco-workbench .activitybar .action-item:has(.codicon-account) {
+      display: none !important;
+    }
   </style>  
 </head>
 <body aria-label="">
@@ -179,6 +186,38 @@
         bridge.postMessage(event.data);
       }
     });
+  </script>
+
+  <script>
+    // A hack to reorder the Activity Bar items so that "Alpine Search" appears after "Explorer"
+    (function () {
+      function moveAlpineSearchAfterExplorer() {
+        const activitybar = document.querySelector(".monaco-workbench .activitybar");
+        if (!activitybar) return;
+
+        const items = Array.from(activitybar.querySelectorAll("li.action-item, .action-item"));
+        const explorerItem = items.find((el) =>
+          el.querySelector('a.action-label[aria-label*="Explorer"]')
+        );
+        const alpineSearchItem = items.find((el) =>
+          el.querySelector('a.action-label[aria-label*="Alpine Search"]')
+        );
+
+        if (
+          explorerItem &&
+          alpineSearchItem &&
+          explorerItem.parentElement === alpineSearchItem.parentElement &&
+          explorerItem.nextElementSibling !== alpineSearchItem
+        ) {
+          explorerItem.insertAdjacentElement("afterend", alpineSearchItem);
+        }
+      }
+
+      const observer = new MutationObserver(moveAlpineSearchAfterExplorer);
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      window.addEventListener("load", moveAlpineSearchAfterExplorer);
+      moveAlpineSearchAfterExplorer();
+    })();
   </script>
 </body>
 </html>

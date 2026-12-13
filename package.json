@@ -63,6 +63,25 @@
         }
       ]
     },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "v86-search-replace",
+          "title": "Alpine Search & Replace",
+          "icon": "$(search)"
+        }
+      ]
+    },
+    "views": {
+      "v86-search-replace": [
+        {
+          "type": "webview",
+          "id": "v86.searchReplaceView",
+          "name": "Search & Replace (find / sed)",
+          "icon": "$(search)"
+        }
+      ]
+    },    
     "terminal": {
       "profiles": [
         {
